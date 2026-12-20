@@ -1,0 +1,55 @@
+name: util-linux lsfd scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: util-linux branch or tag
+        default: master
+      specs:
+        description: "<processes>x<fds per process> list"
+        default: "10x1000 100x1000 100x5000 10x50000"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex lsof
+
+      - name: Build util-linux ${{ inputs.ref }}
+        run: |
+          git clone -q --depth 1 --branch "${{ inputs.ref }}" https://github.com/util-linux/util-linux.git ul
+          git -C ul log -1 --format='%H %s'
+          meson setup ul/build ul --buildtype=release -Dbuild-python=disabled > meson.log
+          ninja -C ul/build lsfd > ninja.log
+          ul/build/lsfd --version
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          lsfd --version
+          lsof -v 2>&1 | head -3 || true
+          cat /proc/sys/fs/file-nr
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### lsfd / lsof scale (times in ms, best of 2)"
+            echo
+            echo "| lsfd build | procs x fds | open files (system) | lsfd | lsfd -p | lsfd -Q PID | lsof | lsof -p |"
+            echo "|---|---|---|---|---|---|---|---|"
+            sudo scripts/fd-scale.sh system /usr/bin/lsfd ${{ inputs.specs }}
+            sudo scripts/fd-scale.sh ${{ inputs.ref }} "$PWD/ul/build/lsfd" ${{ inputs.specs }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results.md
