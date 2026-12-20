@@ -1,0 +1,54 @@
+name: util-linux mount scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: util-linux branch or tag
+        default: master
+      counts:
+        description: number of extra bind mounts per run
+        default: "100 1000 5000 10000 20000"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+
+      - name: Build util-linux ${{ inputs.ref }}
+        run: |
+          git clone -q --depth 1 --branch "${{ inputs.ref }}" https://github.com/util-linux/util-linux.git ul
+          git -C ul log -1 --format='%H %s'
+          meson setup ul/build ul --buildtype=release -Dbuild-python=disabled > meson.log
+          ninja -C ul/build findmnt mount umount lsblk > ninja.log
+          ul/build/findmnt --version
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          findmnt --version
+          wc -l < /proc/self/mountinfo
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### util-linux mount scale (times in ms, best of 3)"
+            echo
+            echo "| build | mounts | findmnt | findmnt --mountpoint | findmnt --target | mount (list) | mount --bind | umount | lsblk |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            sudo scripts/mount-scale.sh system /usr/bin ${{ inputs.counts }}
+            sudo scripts/mount-scale.sh ${{ inputs.ref }} "$PWD/ul/build" ${{ inputs.counts }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results.md
