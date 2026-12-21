@@ -8,6 +8,7 @@ modes:
   flat       n files of 64 bytes in one directory
   hardlinks  n/2 files in a/, each hard linked once more into b/ (n names)
   manylinks  one file with n hard links in one directory
+  spreadlinks one file, then n directories with one hard link to it each
   deep       n nested directories (one level each), one file at the bottom
   xattrs     n files of 64 bytes, each with two user xattrs, 1000 per directory
   data       n files of 8 KiB compressible text, 1000 per directory
@@ -63,6 +64,14 @@ def main():
         write(rfd, "target")
         for i in range(n):
             os.link("target", "l%07d" % i, src_dir_fd=rfd, dst_dir_fd=rfd)
+    elif mode == "spreadlinks":
+        write(rfd, "target")
+        for i in range(n):
+            name = "d%07d" % i
+            os.mkdir(name, dir_fd=rfd)
+            dfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=rfd)
+            os.link("target", "l", src_dir_fd=rfd, dst_dir_fd=dfd)
+            os.close(dfd)
     elif mode == "deep":
         fd = os.dup(rfd)
         for _ in range(n):

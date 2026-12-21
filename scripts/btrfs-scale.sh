@@ -126,6 +126,12 @@ for n in $sizes; do
 		gen "$test" "$n"; rootdir_test "$n" ;;
 	compress)
 		gen data "$n"; rootdir_test "$n" --compress zstd:15 ;;
+	spreadlinks)
+		# made by the kernel, so the file gets an older inode number than the
+		# directories (backup trees hard linking into new directories)
+		mount_empty
+		python3 "$here/btrfs-gen.py" spreadlinks "$n" "$W/mnt"
+		umount "$W/mnt"; offline_checks "$n" ;;
 	inode-flags-dirs)
 		# every 1000-file directory gets its own --inode-flags option
 		gen files "$n"
