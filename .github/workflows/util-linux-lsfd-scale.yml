@@ -33,7 +33,6 @@ jobs:
         run: |
           uname -a
           nproc
-          lsfd --version
           lsof -v 2>&1 | head -3 || true
           cat /proc/sys/fs/file-nr
 
@@ -44,7 +43,6 @@ jobs:
             echo
             echo "| lsfd build | procs x fds | open files (system) | lsfd | lsfd -p | lsfd -Q PID | lsof | lsof -p |"
             echo "|---|---|---|---|---|---|---|---|"
-            sudo scripts/fd-scale.sh system /usr/bin/lsfd ${{ inputs.specs }}
             sudo scripts/fd-scale.sh ${{ inputs.ref }} "$PWD/ul/build/lsfd" ${{ inputs.specs }}
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
