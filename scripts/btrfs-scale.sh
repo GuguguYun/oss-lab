@@ -340,7 +340,7 @@ for n in $sizes; do
 			for g in 1/0 1/1; do "${bin[$first]}/btrfs" qgroup assign --no-rescan "$g" 2/0 "$W/mnt"; done
 			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$W/mnt/src")" 1/0 "$W/mnt"
 			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$W/mnt/refl")" 1/1 "$W/mnt"
-			made=0; round=0
+			made=0; round=0; rws=0
 		else
 			mount -o loop "$W/img" "$W/mnt"
 		fi
@@ -357,6 +357,7 @@ for n in $sizes; do
 			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$rw")" 2/0 "$W/mnt" 2>&1 |
 				grep -v 'rescan needed' >&2
 			python3 "$here/btrfs-subvols.py" churn "$rw" $((round + 100)) 500 700 30
+			rws=$((rws + 1))
 		fi
 		round=$((round + 1))
 		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
@@ -369,16 +370,27 @@ for n in $sizes; do
 			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
 			check_skip_qgroup "$side" "$n"
 			rm -f "$W/qreport-$side"
+			# exit 1 with a full report: some qgroups differ from the numbers on disk
 			T_OUT=$W/qreport-$side t qgroup-report "$side" "$n" "$b/btrfs" check --readonly --qgroup-report "$W/img"
+			rc=$?
 			touch "$W/qreport-$side"
 			cp "$W/qreport-$side" "$LOGDIR/$test-report-$side-$n.txt"
-			# the numbers only: the two header lines name the image path and the UUID
+			# the numbers only, without the header lines that name the image path and the UUID
 			grep -E '^(Counts for qgroup id|our:|disk:|diff:)' "$W/qreport-$side" | tr -s '\t' ' ' > "$W/qnums-$side"
 			q=$(grep -c '^Counts for qgroup id' "$W/qnums-$side")
 			l=$(wc -l < "$W/qnums-$side")
-			note qgroup-report-diff "$n" "$side" "$(grep -c 'are different' "$W/qnums-$side") of $q qgroups are different (ours vs disk)"
+			# skipped or killed: no report, or one cut short
+			case $rc in 0|1) ;; *) q=0 ;; esac
+			if [ "$q" = 0 ]; then
+				note qgroup-report-same "$n" "$side" "NO REPORT (exit $rc)"
+				[ "$side" = "$first" ] && rm -f "$W/qnums-$first"
+				continue
+			fi
+			note qgroup-report-diff "$n" "$side" "$(grep -c 'are different' "$W/qnums-$side") of $q qgroups are different (ours vs disk)$(grep -m1 -i rescan "$W/qreport-$side" | sed 's/^/; /')"
 			if [ "$side" = "$first" ]; then
-				note qgroup-report-same "$n" "$side" "$q qgroups, $l lines (reference)"
+				note qgroup-report-same "$n" "$side" "$q qgroups ($((n + rws + 6)) expected), $l lines (reference)"
+			elif [ ! -e "$W/qnums-$first" ]; then
+				note qgroup-report-same "$n" "$side" "$q qgroups, $l lines; nothing to compare with, no report from $first"
 			elif cmp -s "$W/qnums-$first" "$W/qnums-$side"; then
 				note qgroup-report-same "$n" "$side" "$q qgroups, $l lines identical to $first"
 			else
