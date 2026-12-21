@@ -50,6 +50,28 @@ note() { row "$1" "$2" "$3" - - - "$4"; }
 
 newimg() { rm -f "$1"; truncate -s "${IMGSIZE:-24G}" "$1"; }
 
+# sha256 over the names and contents of all regular files below $1
+treehash() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -c1-16); }
+
+# restore $W/img to $W/restore on every side, compare file $2 with the source sha256 $3
+restore_file_steps() {
+	local n=$1 f=$2 want=$3
+	"${bin[$first]}/btrfs" inspect-internal dump-tree -t 5 "$W/img" > "$W/tree"
+	note layout "$n" all "$(grep -c 'EXTENT_DATA' "$W/tree") file extent items, $(grep 'extent data disk byte' "$W/tree" | awk '{print $5}' | sort -u | wc -l) disk extents, source sha256 ${want:0:16}"
+	rm -f "$W/tree"
+	for side in "${sides[@]}"; do
+		local b=${bin[$side]} got
+		rm -rf "$W/restore"; mkdir "$W/restore"
+		if t restore "$side" "$n" "$b/btrfs" restore "$W/img" "$W/restore"; then
+			got=$(sha256sum < "$W/restore/$f" | cut -d' ' -f1)
+			if [ "$got" = "$want" ]; then note restore-content "$n" "$side" "sha256 ${got:0:16}, same as source"
+			else note restore-content "$n" "$side" "MISMATCH: sha256 ${got:0:16}, source ${want:0:16}"; fi
+		fi
+		rm -rf "$W/restore"
+		t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
+	done
+}
+
 # read-only commands on an unmounted image, then on the mounted image
 image_steps() {
 	local n=$1 side=$2 img=$3 b=${bin[$2]}
@@ -61,6 +83,11 @@ image_steps() {
 		local want got
 		want=$(find "$W/src" | wc -l); got=$(find "$W/restore" | wc -l)
 		[ "$want" = "$got" ] || note restore-count "$n" "$side" "MISMATCH: restored $got paths, source has $want"
+		case $test in files|flat|compress)
+			want=$(treehash "$W/src"); got=$(treehash "$W/restore")
+			if [ "$want" = "$got" ]; then note restore-content "$n" "$side" "file contents sha256 $got, same as source"
+			else note restore-content "$n" "$side" "MISMATCH: file contents sha256 $got, source $want"; fi ;;
+		esac
 	fi
 	rm -rf "$W/restore"
 	mount -o loop,ro "$img" "$W/mnt"
@@ -272,16 +299,28 @@ import os, sys
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o644)
 os.posix_fallocate(fd, 0, int(sys.argv[2]) * 8192)
 for i in range(int(sys.argv[2])):
-    os.pwrite(fd, b'y' * 4096, i * 8192)
+    os.pwrite(fd, b'y%07d' % i * 512, i * 8192)
 os.close(fd)" "$W/mnt/big" "$n"
+		sync; want=$(sha256sum < "$W/mnt/big" | cut -d' ' -f1)
 		umount "$W/mnt"
-		for side in "${sides[@]}"; do
-			b=${bin[$side]}
-			rm -rf "$W/restore"; mkdir "$W/restore"
-			t restore "$side" "$n" "$b/btrfs" restore "$W/img" "$W/restore"
-			rm -rf "$W/restore"
-			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
-		done ;;
+		restore_file_steps "$n" big "$want" ;;
+	restore-overwrite)
+		# n * 8 KiB written at once, then 4 KiB overwritten every 8 KiB (databases, VM images):
+		# the old extents (up to 128 MiB each) stay referenced by n file extent items
+		mount_empty
+		python3 -c "
+import os, sys
+n = int(sys.argv[2])
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o644)
+os.write(fd, b''.join(b'a%07d' % i * 512 for i in range(2 * n)))
+os.fsync(fd)
+for i in range(n):
+    os.pwrite(fd, b'b%07d' % i * 512, i * 8192)
+os.fsync(fd)
+os.close(fd)" "$W/mnt/big" "$n"
+		sync; want=$(sha256sum < "$W/mnt/big" | cut -d' ' -f1)
+		umount "$W/mnt"
+		restore_file_steps "$n" big "$want" ;;
 	qgroup-children)
 		# n subvolume qgroups, all members of 1/0
 		mount_empty
