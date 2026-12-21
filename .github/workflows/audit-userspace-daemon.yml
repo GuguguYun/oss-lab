@@ -1,0 +1,177 @@
+name: audit-userspace daemon and rules at scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "upstream <owner/repo>@<ref> (builds master, asan)"
+        default: linux-audit/audit-userspace@master
+      head:
+        description: "optional candidate <owner/repo>@<ref> (builds head, head-asan)"
+        default: ""
+      builds:
+        description: "builds to run, from: master asan ubuntu head head-asan"
+        default: "master asan ubuntu"
+      plan:
+        description: "<test>:<sizes>[:<VAR=val ...>];... (tests of scripts/audit-userspace/daemon-scale.sh)"
+        default: "rules-watch:1000 10000 100000;rules-path:1000 10000 100000;rules-dir:1000 10000 100000;rules-syscall:1000 10000 100000;rules-fields:1000 10000 100000;rules-dup:1000 10000 100000;augenrules:100 1000 10000;longline:-;auditd:1 2 4:DUR=20"
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {test: .[0], sizes: .[1], vars: (.[2] // "")}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake libtool gawk libcap-ng-dev linux-libc-dev
+
+      - name: Build
+        run: |
+          set -e
+          mkdir -p stage
+          get() {
+            git clone -q --depth 1 --branch "${1#*@}" "https://github.com/${1%@*}.git" "$2"
+            git -C "$2" log -1 --format="$2: %H %s" | tee -a commits.txt
+          }
+          get "${{ inputs.base }}" base
+          bash scripts/audit-userspace/daemon-build.sh "$PWD/base" rel /opt/am "$PWD/stage"
+          bash scripts/audit-userspace/daemon-build.sh "$PWD/base" asan /opt/aa "$PWD/stage"
+          if [ -n "${{ inputs.head }}" ]; then
+            get "${{ inputs.head }}" head
+            bash scripts/audit-userspace/daemon-build.sh "$PWD/head" rel /opt/ah "$PWD/stage"
+            bash scripts/audit-userspace/daemon-build.sh "$PWD/head" asan /opt/ahs "$PWD/stage"
+          fi
+          cp commits.txt stage/
+          tar -C stage -cf builds.tar .
+          ls -l builds.tar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audit-builds
+          path: builds.tar
+          retention-days: 3
+
+  bench:
+    needs: [prep, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }} ${{ matrix.vars }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: audit-builds
+
+      - name: Install builds and distro auditd
+        run: |
+          sudo tar -C / -xf builds.tar ./opt
+          tar -xOf builds.tar ./commits.txt
+          # keep the distro auditd from starting on install
+          printf '#!/bin/sh\nexit 101\n' | sudo tee /usr/sbin/policy-rc.d > /dev/null
+          sudo chmod +x /usr/sbin/policy-rc.d
+          sudo apt-get update -q
+          sudo apt-get install -y -q auditd time
+          sudo rm -f /usr/sbin/policy-rc.d
+          dpkg -l auditd | tail -1
+          systemctl is-active auditd || true
+          sudo mkdir -p /mnt/aw
+          sudo chown "$(id -u)" /mnt/aw
+          gcc -O2 -o /mnt/aw/storm scripts/audit-userspace/daemon-storm.c
+
+      - name: Probe kernel audit
+        run: |
+          sudo bash scripts/audit-userspace/daemon-probe.sh /opt/am/sbin/auditctl | tee probe.md
+          cat probe.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run
+        env:
+          TEST: ${{ matrix.test }}
+          SIZES: ${{ matrix.sizes }}
+          VARS: ${{ matrix.vars }}
+          WANT: ${{ inputs.builds }}
+        run: |
+          builds=""
+          for b in $WANT; do
+            case $b in
+              master) builds="$builds master=/opt/am" ;;
+              asan) builds="$builds asan=/opt/aa" ;;
+              ubuntu) builds="$builds ubuntu=/usr" ;;
+              head) builds="$builds head=/opt/ah" ;;
+              head-asan) builds="$builds head-asan=/opt/ahs" ;;
+            esac
+          done
+          [ "$SIZES" = "-" ] && SIZES=""
+          {
+            echo "### $TEST $VARS"
+            echo
+            tar -xOf builds.tar ./commits.txt | sed 's/$/  /'
+            echo "ubuntu: $(dpkg-query -W -f='${Version}' auditd)"
+            echo
+            echo "| test | n | build | step | wall s | user s | sys s | max RSS MB | exit | stderr lines | san reports | note |"
+            echo "|---|---|---|---|---|---|---|---|---|---|---|---|"
+            sudo env BUILDS="$builds" WORK=/mnt/aw $VARS \
+              bash scripts/audit-userspace/daemon-scale.sh "$TEST" $SIZES
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sanitizer reports and stderr samples
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" /mnt/aw || true
+          mkdir -p out
+          cp results.md probe.md out/ 2>/dev/null || true
+          cp -r /mnt/aw/log /mnt/aw/asan out/ 2>/dev/null || true
+          sudo journalctl -t auditd -t augenrules --no-pager -o short-monotonic > out/journal-auditd.txt 2>&1 || true
+          {
+            echo
+            echo "<details><summary>sanitizer reports</summary>"
+            echo
+            echo '```'
+            for f in /mnt/aw/asan/*; do
+              [ -s "$f" ] || continue
+              echo "== $f"
+              grep -E 'ERROR:|runtime error|SUMMARY|^    #[0-4] ' "$f" | head -40
+            done | head -c 40000
+            echo '```'
+            echo "</details>"
+            echo
+            echo "<details><summary>stderr samples</summary>"
+            echo
+            echo '```'
+            for f in /mnt/aw/log/*.err /mnt/aw/log/auditd-*.out; do
+              [ -s "$f" ] || continue
+              echo "== $f ($(wc -l < "$f") lines)"
+              head -8 "$f"
+            done | head -c 30000
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ strategy.job-index }}
+          path: out
+          retention-days: 7
