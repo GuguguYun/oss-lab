@@ -70,6 +70,9 @@ list_exprs() {
 	dates|fromdate 2025-06-20 todate 2025-06-25
 	combo|( user u1 or user u2 ) and ! tty /dev/pts/3
 	runas|host host3 runas www-data group adm
+	orplain|user u1 or user u2
+	orsub|user u1 or ( user u2 )
+	ornot|user u3 or ! ( user u1 or user u2 )
 	EOF
 }
 
