@@ -350,6 +350,57 @@ depmod-generic)
 		echo '```'
 	done
 	;;
+softdep-profile)
+	# modprobe -D through softdeps that chain all 2000 modules of a tree:
+	# n config lines, timed for every build, then callgrind for each build
+	# at the first n (fnmatch calls and the most expensive functions)
+	base=$(tree "softdep-profile" --count 2000 --shape groups --core 20 --group 20)
+	for b in $(builds); do
+		dir=${b#*=}
+		clean_out "$base"
+		"$dir/depmod" -b "$base" "$KVER" 2> /dev/null
+		break
+	done
+	for n in "$@"; do
+		conf=$WORK/sdprof-$n
+		mkdir -p "$conf"
+		for i in $(seq 0 $((n - 1))); do
+			m=$((i % 2000))
+			echo "softdep fk$m pre: fk$(((m + 1) % 2000)) post: fk$(((m + 2) % 2000))"
+		done > "$conf/big.conf"
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			run "sdprof-$n-$name" "$dir/modprobe" -d "$base" -S "$KVER" -C "$conf" \
+				--show-depends fk1999
+			row "modprobe -D (softdep chain)" "$n" "$name" "sdprof-$n-$name" \
+				"$(wc -l < "$WORK/log/sdprof-$n-$name.out") lines"
+		done
+	done
+	if command -v valgrind > /dev/null; then
+		n=$1
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			valgrind --tool=callgrind --callgrind-out-file="$WORK/log/sdcg-$name" \
+				"$dir/modprobe" -d "$base" -S "$KVER" -C "$WORK/sdprof-$n" \
+				--show-depends fk1999 > /dev/null 2>&1
+			echo
+			echo "callgrind $name, $n lines, inclusive:"
+			echo
+			echo '```'
+			callgrind_annotate --inclusive=yes "$WORK/log/sdcg-$name" 2> /dev/null |
+				grep -vE '^-|^$|Ir  *file:function|^Profile|^Events|^Thresh|^Include|^User|^Command|^Data|^Trigger|^Part' |
+				head -30 | cut -c1-150
+			echo '```'
+			echo
+			echo "callers of fnmatch ($name):"
+			echo
+			echo '```'
+			callgrind_annotate --tree=caller "$WORK/log/sdcg-$name" 2> /dev/null |
+				grep -B12 '\* .*fnmatch' | grep -E 'calls|fnmatch' | head -20 | cut -c1-150
+			echo '```'
+		done
+	fi
+	;;
 graphs)
 	# small hand-made dependency graphs around depmod's cycle report and
 	# modprobe -r's softdep handling; n = diamond depths after a cycle.
