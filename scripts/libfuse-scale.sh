@@ -8,7 +8,9 @@
 #           rename    sizes = procs:ops of the rename/unlink storm, plus the corner cases once
 #           fsstress  sizes = procs:ops of xfstests fsstress, for every seed
 #           fio       sizes = fio numjobs: random read/write for FIO_SECS, then a verify pass
-# fs        passthrough passthrough_fh passthrough_ll passthrough_hp null (null: fio only)
+# fs        passthrough passthrough_fh passthrough_ll passthrough_hp memfs_ll
+#           null (fio only); memfs_ll keeps everything in memory, so its trees are
+#           made through the mount and all commands run on one mount
 #
 # Environment:
 #   BUILDS    "name=<meson build dir> ..."; a name containing "asan" runs with
@@ -80,9 +82,14 @@ start_fs()
 		cmd=("$bin" -f -o "source=$BACK" "${opts[@]}" "$MNT"); ROOT=$MNT ;;
 	passthrough_hp)
 		cmd=("$bin" --foreground "${opts[@]}" "$BACK" "$MNT"); ROOT=$MNT ;;
-	null)
+	null|memfs_ll)
 		cmd=("$bin" -f "${opts[@]}" "$MNT"); ROOT=$MNT ;;
 	esac
+	PID=
+	if [ ! -x "$bin" ]; then
+		note "$tag: $bin not built"
+		return 2
+	fi
 	if [ "$FS" = null ]; then
 		rm -rf "$MNT"; : > "$MNT"
 	else
@@ -117,6 +124,7 @@ start_fs()
 stop_fs()
 {
 	local dev i
+	[ -n "$PID" ] || { HWM=-; EXIT=-; return; }
 	HWM=$(mb $PID VmHWM)
 	if awk -v m="$MNT" '$2 == m { f = 1 } END { exit !f }' /proc/mounts; then
 		if ! timeout 60 umount "$MNT" 2>> "$LOG/umount.err"; then
@@ -139,6 +147,9 @@ stop_fs()
 	fi
 	HWM=${HWM:-?}
 }
+
+# mount_failed <rc of start_fs>
+mount_failed() { [ "$1" = 2 ] && echo "not in this build" || echo "mount failed"; }
 
 # sanitizer <tag>: "-" or "<n> reports: <first summary>"
 sanitizer()
@@ -177,8 +188,9 @@ cold_warm()
 		echo "| $SCEN | $n | $FS | $b | $op | skipped, ${SKIP[$b-$op]} | | | | | | | |"
 		return
 	fi
-	if ! start_fs "$b" default "$tag"; then
-		echo "| $SCEN | $n | $FS | $b | $op | mount failed | | | | | | | $(sanitizer "$tag") |"
+	start_fs "$b" default "$tag"; sr=$?
+	if [ $sr != 0 ]; then
+		echo "| $SCEN | $n | $FS | $b | $op | $(mount_failed $sr) | | | | | | | $(sanitizer "$tag") |"
 		return
 	fi
 	timed "$tag-cold" "${cmd//@/$ROOT}"
@@ -208,8 +220,9 @@ one_shot()
 		echo "| $SCEN | $n | $FS | $b | $op | skipped, ${SKIP[$b-$op]} | | | | | | | |"
 		return
 	fi
-	if ! start_fs "$b" default "$tag"; then
-		echo "| $SCEN | $n | $FS | $b | $op | mount failed | | | | | | | $(sanitizer "$tag") |"
+	start_fs "$b" default "$tag"; sr=$?
+	if [ $sr != 0 ]; then
+		echo "| $SCEN | $n | $FS | $b | $op | $(mount_failed $sr) | | | | | | | $(sanitizer "$tag") |"
 		return
 	fi
 	timed "$tag" "${cmd//@/$ROOT}"
@@ -217,6 +230,42 @@ one_shot()
 	chk="rc $RC, $(bash -c "$post" 2>&1 | tr '\n|' '  ')"
 	stop_fs
 	echo "| $SCEN | $n | $FS | $b | $op | $T | - | $chk | - | - | $HWM | $EXIT | $(sanitizer "$tag") |"
+}
+
+# same_mount <build> <n> {<label> <command> <want>}...: for a filesystem without
+# a backing directory (memfs_ll), every command once, in order, on one mount;
+# want "-" reports the exit code only
+same_mount()
+{
+	local b=$1 n=$2 tag=$SCEN-$FS-$1-$2 sr chk label cmd want rss
+	shift 2
+	if [ -n "${SKIP[$b-create]:-}" ]; then
+		echo "| $SCEN | $n | $FS | $b | all | skipped, create ${SKIP[$b-create]} | | | | | | | |"
+		return
+	fi
+	start_fs "$b" default "$tag"; sr=$?
+	if [ $sr != 0 ]; then
+		echo "| $SCEN | $n | $FS | $b | all | $(mount_failed $sr) | | | | | | | $(sanitizer "$tag") |"
+		return
+	fi
+	while [ $# -ge 3 ]; do
+		label=$1 cmd=$2 want=$3
+		shift 3
+		timed "$tag-${label// /_}" "${cmd//@/$ROOT}"
+		case $T in timeout*) SKIP[$b-$label]="timed out at $n" ;; esac
+		if [ "$want" = - ]; then
+			chk="rc $RC"
+		else
+			chk=$(check "$OUT" "$want")
+			[ $RC = 0 ] || chk="rc $RC: $chk"
+		fi
+		[ $RC = 0 ] || chk="$chk $(head -c 120 "$LOG/$tag-${label// /_}.err" | tr '\n|' '  ')"
+		echo "| $SCEN | $n | $FS | $b | $label | $T | - | $chk | $(mb $PID VmRSS) | | | | |"
+	done
+	sync; echo 2 > /proc/sys/vm/drop_caches; sleep 3
+	rss=$(mb $PID VmRSS)
+	stop_fs
+	echo "| $SCEN | $n | $FS | $b | (end of mount) | | | | | $rss | $HWM | $EXIT | $(sanitizer "$tag") |"
 }
 
 declare -A SKIP
@@ -230,6 +279,16 @@ bigdir)
 	for n in "${SIZES[@]}"; do
 		for b in "${BNAMES[@]}"; do
 			fresh_backing
+			if [ "$FS" = memfs_ll ]; then
+				same_mount "$b" "$n" \
+					"create" "$GEN flat @/big $n" - \
+					"ls -f" "ls -f @/big | wc -l" $((n + 2)) \
+					"ls -l" "ls -l --color=never @/big | wc -l" $((n + 1)) \
+					"find -type f" "find @/big -type f | wc -l" "$n" \
+					"stat each" "cd @/big && find . -type f -printf '%s\n' | wc -l" "$n" \
+					"rm -rf" "rm -rf @/big" -
+				continue
+			fi
 			s=$(date +%s.%N); $GEN flat "$BACK/big" "$n"; note "created $n files in $(secs_since "$s") s"
 			cold_warm "$b" "$n" "ls -f" "ls -f @/big | wc -l" $((n + 2))
 			cold_warm "$b" "$n" "ls -l" "ls -l --color=never @/big | wc -l" $((n + 1))
@@ -237,6 +296,8 @@ bigdir)
 			cold_warm "$b" "$n" "stat each" "cd @/big && find . -type f -printf '%s\n' | wc -l" "$n"
 			one_shot "$b" "$n" "rm -rf" "rm -rf @/big" \
 				"[ -e '$BACK/big' ] && echo left: \$(ls -f '$BACK/big' | wc -l) || echo removed"
+			one_shot "$b" "$n" "create" "$GEN flat @/big $n" \
+				"echo \$((\$(ls -f '$BACK/big' | wc -l) - 2)) files in backing"
 		done
 	done
 	;;
@@ -246,11 +307,21 @@ deep)
 	for n in "${SIZES[@]}"; do
 		for b in "${BNAMES[@]}"; do
 			fresh_backing
+			if [ "$FS" = memfs_ll ]; then
+				same_mount "$b" "$n" \
+					"create" "$GEN chain @/deep $n" - \
+					"find" "find @/deep | wc -l" $((n + 2)) \
+					"walk+stat bottom" "$GEN walk @/deep $n" "$n ok" \
+					"rm -rf" "rm -rf @/deep" -
+				continue
+			fi
 			$GEN chain "$BACK/deep" "$n"
 			cold_warm "$b" "$n" "find" "find @/deep | wc -l" $((n + 2))
 			cold_warm "$b" "$n" "walk+stat bottom" "$GEN walk @/deep $n" "$n ok"
 			one_shot "$b" "$n" "rm -rf" "rm -rf @/deep" \
 				"[ -e '$BACK/deep' ] && echo left: \$(find '$BACK/deep' | wc -l) || echo removed"
+			one_shot "$b" "$n" "create" "$GEN chain @/deep $n" \
+				"echo \$((\$(find '$BACK/deep' -type d | wc -l) - 1)) levels in backing"
 		done
 	done
 	;;
@@ -263,12 +334,14 @@ rename)
 				for seed in $SEEDS; do
 					tag=$SCEN-$FS-$b-${mode//=/}-$seed-${po//:/x}
 					fresh_backing
-					if ! start_fs "$b" "$mode" "$tag"; then
-						echo "| rename | $po | $FS | $b | $mode | $seed | mount failed | | | | | $(sanitizer "$tag") |"
+					start_fs "$b" "$mode" "$tag"; sr=$?
+					if [ $sr != 0 ]; then
+						echo "| rename | $po | $FS | $b | $mode | $seed | $(mount_failed $sr) | | | | | $(sanitizer "$tag") |"
 						continue
 					fi
 					mkdir -p "$LOG/$tag.tmp"
-					timed "$tag" "STORM_TMP=$LOG/$tag.tmp $REN storm $ROOT $BACK ${po%:*} ${po#*:} $seed"
+					bk=$BACK; [ "$FS" = memfs_ll ] && bk=-
+					timed "$tag" "STORM_TMP=$LOG/$tag.tmp $REN storm $ROOT $bk ${po%:*} ${po#*:} $seed"
 					res=$(grep -v '^#' "$LOG/$tag.out" | head -1)
 					[ $RC = 0 ] || res="rc $RC: $res $(tail -c 200 "$LOG/$tag.err" | tr '\n|' '  ')"
 					stop_fs
@@ -288,7 +361,8 @@ rename)
 	for b in "${BNAMES[@]}"; do
 		tag=$SCEN-$FS-$b-edges
 		fresh_backing
-		start_fs "$b" default "$tag" || { echo "| $FS | $b | mount failed | | |"; continue; }
+		start_fs "$b" default "$tag"; sr=$?
+		[ $sr = 0 ] || { echo "| $FS | $b | $(mount_failed $sr) | | |"; continue; }
 		timed "$tag" "$REN edges $ROOT/edges"
 		stop_fs
 		awk -v fs="$FS" -v b="$b" '
@@ -309,15 +383,20 @@ fsstress)
 				for seed in $SEEDS; do
 					tag=$SCEN-$FS-$b-${mode//=/}-$seed-${po//:/x}
 					fresh_backing
-					if ! start_fs "$b" "$mode" "$tag"; then
-						echo "| fsstress | $po | $FS | $b | $mode | $seed | mount failed | | | | | $(sanitizer "$tag") |"
+					start_fs "$b" "$mode" "$tag"; sr=$?
+					if [ $sr != 0 ]; then
+						echo "| fsstress | $po | $FS | $b | $mode | $seed | $(mount_failed $sr) | | | | | $(sanitizer "$tag") |"
 						continue
 					fi
 					timed "$tag" "$FSSTRESS -d $ROOT/fss -p ${po%:*} -n ${po#*:} -s $seed"
 					t=$T rc=$RC
-					timed "$tag-cmp" "$REN compare $ROOT/fss $BACK/fss"
-					cmp=$(head -1 "$LOG/$tag-cmp.out")
-					[ $RC = 0 ] || cmp="rc $RC $cmp"
+					if [ "$FS" = memfs_ll ]; then
+						cmp="n/a (no backing)"
+					else
+						timed "$tag-cmp" "$REN compare $ROOT/fss $BACK/fss"
+						cmp=$(head -1 "$LOG/$tag-cmp.out")
+						[ $RC = 0 ] || cmp="rc $RC $cmp"
+					fi
 					stop_fs
 					echo "| fsstress | $po | $FS | $b | $mode | $seed | $t | $rc | $cmp | $HWM | $EXIT | $(sanitizer "$tag") |"
 				done
@@ -333,8 +412,9 @@ fio)
 			for mode in $MODES; do
 				tag=$SCEN-$FS-$b-${mode//=/}-$nj
 				fresh_backing
-				if ! start_fs "$b" "$mode" "$tag"; then
-					echo "| fio | $nj | $FS | $b | $mode | mount failed | | | | | | $(sanitizer "$tag") |"
+				start_fs "$b" "$mode" "$tag"; sr=$?
+				if [ $sr != 0 ]; then
+					echo "| fio | $nj | $FS | $b | $mode | $(mount_failed $sr) | | | | | | $(sanitizer "$tag") |"
 					continue
 				fi
 				if [ "$FS" = null ]; then

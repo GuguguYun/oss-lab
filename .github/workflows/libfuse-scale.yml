@@ -1,7 +1,7 @@
 name: libfuse at scale
 
 # Example filesystems of libfuse (passthrough, passthrough_fh, passthrough_ll,
-# passthrough_hp, null) under large directories, deep paths, rename/unlink
+# passthrough_hp, memfs_ll, null) under large directories, deep paths, rename/unlink
 # storms, fsstress and fio. One job per scenario and filesystem; every job
 # builds all sides on its own runner, so the columns of one table come from
 # one machine:
@@ -28,7 +28,7 @@ on:
         default: "bigdir deep rename fsstress fio"
       fs:
         description: example filesystems (null is added to fio by itself)
-        default: "passthrough passthrough_fh passthrough_ll passthrough_hp"
+        default: "passthrough passthrough_fh passthrough_ll passthrough_hp memfs_ll"
       sizes:
         description: "<scenario>=<sizes>;...  (bigdir files, deep depth, rename/fsstress procs:ops, fio numjobs)"
         default: "bigdir=10000 100000 300000;deep=100 1000 4000;rename=16:3000;fsstress=16:20000;fio=16"

@@ -235,7 +235,10 @@ def storm(root, backing, procs, ops, seed):
     print("secs=%.1f workers_failed=%d ops=%d expected_err=%d unexpected=%d dataerr=%d " % (
         secs, bad_exit, tot.get("ops", 0), tot.get("expected_err", 0),
         tot.get("unexpected", 0), tot.get("dataerr", 0)), end="")
-    compare(top, backing + "/storm")
+    if backing == "-":
+        print("(no backing directory to compare)")
+    else:
+        compare(top, backing + "/storm")
     for s in samples[:20]:
         print("# sample: " + s)
 
