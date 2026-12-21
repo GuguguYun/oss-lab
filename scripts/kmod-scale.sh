@@ -205,7 +205,7 @@ depmod-config)
 	;;
 modinfo-many)
 	# one modinfo call with n module names
-	base=$(tree "modinfo-base" --count 100000 --shape groups)
+	base=$(tree "modinfo-base" --count 50000 --shape groups)
 	for b in $(builds); do
 		dir=${b#*=}
 		clean_out "$base"
@@ -288,6 +288,65 @@ depmod-real)
 			run "real-$n-$name-A" "$dir/depmod" -A -b "$base" "$KVER"
 			row "depmod real x$n -A" "$count" "$name" "real-$n-$name-A" "-"
 		done
+	done
+	;;
+depmod-generic)
+	# the modules of Ubuntu's generic kernel (linux-modules + -extra), n runs
+	# of each build; plus how many __versions entries the biggest modules have
+	base=$WORK/generic
+	mkdir -p "$WORK/log"
+	if [ ! -d "$base" ]; then
+		img=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+		kv=${img#linux-image-}
+		mkdir -p "$WORK/debs" "$base"
+		(cd "$WORK/debs" && apt-get download "linux-modules-$kv" "linux-modules-extra-$kv" > /dev/null)
+		for d in "$WORK"/debs/*.deb; do dpkg-deb -x "$d" "$WORK/debs/x"; done
+		src=$(find "$WORK/debs/x" -maxdepth 4 -type d -path "*/modules/$kv" | head -1)
+		mkdir -p "$base/lib/modules"
+		mv "$src" "$base/lib/modules/$KVER"
+		echo "generic kernel $kv: $(find "$base/lib/modules/$KVER" -name '*.ko*' | wc -l) modules" >&2
+		first=${BUILDS%% *}
+		first=${first#*=}
+		find "$base/lib/modules/$KVER" -name '*.ko*' | while read -r m; do
+			echo "$("$first/modprobe" --dump-modversions "$m" 2> /dev/null | wc -l) ${m##*/}"
+		done | sort -rn > "$WORK/log/versions-count.txt"
+	fi
+	for i in $(seq 1 "${1:-3}"); do
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "generic-$i-$name" "$dir/depmod" -b "$base" "$KVER"
+			row "depmod generic run $i" "$(find "$base/lib/modules/$KVER" -name '*.ko*' | wc -l)" \
+				"$name" "generic-$i-$name" "$(depsum "$base")"
+		done
+	done
+	if command -v valgrind > /dev/null; then
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			[ "$name" = ubuntu ] && continue
+			clean_out "$base"
+			valgrind --tool=callgrind --callgrind-out-file="$WORK/log/callgrind-$name" \
+				"$dir/depmod" -b "$base" "$KVER" > /dev/null 2>&1
+			callgrind_annotate --inclusive=yes "$WORK/log/callgrind-$name" 2> /dev/null |
+				head -60 > "$WORK/log/callgrind-$name.txt"
+		done
+	fi
+	echo
+	echo "modules with the most __versions entries (of $(wc -l < "$WORK/log/versions-count.txt")):"
+	echo
+	echo '```'
+	head -12 "$WORK/log/versions-count.txt"
+	awk '{ n++; s += $1; q += $1 * $1 } END { printf "total entries %d, sum of squares %d\n", s, q }' \
+		"$WORK/log/versions-count.txt"
+	echo '```'
+	for f in "$WORK"/log/callgrind-*.txt; do
+		[ -f "$f" ] || continue
+		echo
+		echo "callgrind, inclusive Ir, ${f##*/callgrind-}:"
+		echo
+		echo '```'
+		grep -E 'PROGRAM TOTALS|depmod_load|kmod_elf_|kmod_module_get_dependency_symbols|strnlen|hash_(add|find)|depmod_output|depmod_calculate|kmod_module_new_from_path|kmod_file|zstd|ZSTD_decompress' "$f" | head -25
+		echo '```'
 	done
 	;;
 *)

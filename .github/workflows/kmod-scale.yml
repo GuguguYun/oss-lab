@@ -11,7 +11,7 @@ on:
         default: kmod-project/kmod@master
       plan:
         description: "<test>:<sizes>;... (tests of scripts/kmod-scale.sh)"
-        default: "depmod-groups:10000 25000 50000 100000;depmod-modversions:10000 25000 50000 100000;depmod-wide:500 1000 2000 4000;depmod-chain:1000 2000 4000 8000;depmod-ring:1000 2000 4000 8000;depmod-pairs:10000 25000 50000 100000;modprobe-config:10000 25000 50000 100000;depmod-config:1000 10000 50000;modinfo-many:1000 2500 5000 10000;lsmod:1000 2500 5000 10000;depmod-real:1 2 4"
+        default: "depmod-groups:10000 20000 40000 60000;depmod-modversions:10000 20000 40000 60000;depmod-wide:500 1000 2000 4000;depmod-chain:1000 2000 4000 8000;depmod-ring:1000 2000 4000 8000;depmod-pairs:10000 20000 40000 60000;modprobe-config:10000 25000 50000 100000;depmod-config:1000 10000 50000;modinfo-many:1000 2500 5000 10000;lsmod:1000 2500 5000 10000;depmod-real:1 2 4;depmod-generic:3"
       ubuntu:
         description: also time the kmod that ships with the runner (Ubuntu 24.04)
         type: boolean
@@ -50,6 +50,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
             zlib1g-dev libssl-dev time
+          if [ "${{ matrix.test }}" = depmod-generic ]; then sudo apt-get install -y -q valgrind; fi
 
       - name: Build baseline and candidate
         run: |
