@@ -1,0 +1,102 @@
+name: libfuse audit run
+
+# Build libfuse with ASan+UBSan (or not), install it with a setuid
+# fusermount3 and run one scripts/libfuse-audit-*.sh against it. vm=true boots
+# a newer kernel in virtme-ng the way libfuse's own CI does, for io-uring.
+# See scripts/libfuse-audit-inner.sh for what the script gets.
+
+run-name: "libfuse audit ${{ inputs.script }} a=${{ inputs.ref_a }} b=${{ inputs.ref_b }} vm=${{ inputs.vm }} ${{ inputs.args }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: script under scripts/, e.g. libfuse-audit-smoke.sh
+        required: true
+      ref_a:
+        description: "<owner/repo>@<ref or sha> built as tree A"
+        default: libfuse/libfuse@master
+      ref_b:
+        description: "optional <owner/repo>@<ref or sha> built as tree B"
+        default: ""
+      sanitize:
+        description: "meson b_sanitize value, or none"
+        default: address,undefined
+      vm:
+        description: run inside a virtme-ng guest (needed for io-uring)
+        type: boolean
+        default: false
+      kernel:
+        description: guest kernel for vm runs (latest-rc, latest, v7.3-rc2 ...)
+        default: latest-rc
+      args:
+        description: arguments for the script
+        default: ""
+
+jobs:
+  run:
+    # virtme-ng fetches a release candidate only from 1.30 on (libfuse pr-ci.yml)
+    runs-on: ${{ inputs.vm && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+
+      - name: Fetch libfuse
+        run: |
+          for side in a b; do
+            if [ $side = a ]; then spec="${{ inputs.ref_a }}"; else spec="${{ inputs.ref_b }}"; fi
+            [ -n "$spec" ] || continue
+            git clone -q --filter=blob:none "https://github.com/${spec%@*}.git" src-$side
+            git -C src-$side checkout -q "${spec#*@}"
+            git -C src-$side log -1 --format="$side: $spec %H %s"
+          done
+
+      - name: Install dependencies
+        run: |
+          if [ "${{ inputs.vm }}" = true ]; then
+            src-a/scripts/install-ubuntu-dependencies.sh --kernel-vm
+            src-a/test/ci/prepare-runner.sh --vm
+          else
+            src-a/scripts/install-ubuntu-dependencies.sh --full
+            src-a/test/ci/prepare-runner.sh "$PWD/work"
+          fi
+          sudo apt-get install -y -q strace time > /dev/null
+
+      - name: Build and run
+        env:
+          ARGS: ${{ inputs.args }}
+        run: |
+          inner=(bash "$PWD/lab/scripts/libfuse-audit-inner.sh"
+                 --src-a "$PWD/src-a" --script "$PWD/lab/scripts/${{ inputs.script }}"
+                 --sanitize "${{ inputs.sanitize }}" --args "$ARGS")
+          [ ! -d src-b ] || inner+=(--src-b "$PWD/src-b")
+          if [ "${{ inputs.vm }}" = true ]; then
+            src-a/test/ci/vm-run.sh --kernel "${{ inputs.kernel }}" --logs-out "$PWD/work" \
+              -- "${inner[@]}" --io-uring
+          else
+            "${inner[@]}" --work-dir "$PWD/work"
+          fi
+
+      - name: Job summary
+        if: always()
+        run: |
+          [ ! -f work/run/summary.md ] || cat work/run/summary.md >> "$GITHUB_STEP_SUMMARY"
+          sudo chown -R "$(id -u):$(id -g)" work/run 2> /dev/null || true
+
+      - name: dmesg
+        if: always() && !inputs.vm
+        run: sudo dmesg -T | tail -n 100
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libfuse-audit-${{ github.run_id }}
+          path: |
+            work/run/
+            !work/run/**/core.*
+            !work/run/**/mnt
+            !work/run/**/*.sock
+          if-no-files-found: ignore
+          retention-days: 14
