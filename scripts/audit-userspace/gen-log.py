@@ -28,6 +28,7 @@ p.add_argument("--records", type=int, default=5)
 p.add_argument("--orphan-every", type=float, default=0.0)
 p.add_argument("--user-every", type=int, default=0)
 p.add_argument("--uids", type=int, default=50)
+p.add_argument("--uid-base", type=int, default=1000)
 p.add_argument("--paths", type=int, default=1000)
 p.add_argument("--keys", type=int, default=4)
 p.add_argument("--enriched", action="store_true")
@@ -80,7 +81,7 @@ for i in range(a.events):
     if i % a.nodes == 0:
         serial += 1
     ts = "%.3f:%d" % (t, serial)
-    uid = 1000 + (i * 7919) % a.uids
+    uid = a.uid_base + (i * 7919) % a.uids
     pid = 1000 + i % 30000
     if a.user_every and i % a.user_every == 0:
         line = ("type=USER_CMD msg=audit(%s): pid=%d uid=%d auid=%d ses=%d "

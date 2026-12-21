@@ -45,6 +45,8 @@ gen_args() {
 	paths) echo "--events 20000 --rate 1000 --records $n" ;;
 	# raw (not enriched) log, n distinct uids, so -i has to ask NSS
 	interp) echo "--events 20000 --rate 1000 --uids $n" ;;
+	# raw log from another host: n uids that have no account here
+	remote) echo "--events 20000 --rate 1000 --uids $n --uid-base 50000" ;;
 	# aggregated from 3 nodes, lines shuffled within 20000 line blocks
 	shuffle) echo "--events 100000 --rate $n --nodes 3 --shuffle 20000 --user-every 5 --orphan-every 0.3" ;;
 	# mixed: user events, orphans, enriched
