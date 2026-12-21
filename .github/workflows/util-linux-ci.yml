@@ -1,0 +1,103 @@
+name: util-linux CI
+
+# The build jobs of util-linux .github/workflows/cibuild.yml, run on demand
+# for any repo@ref (for when fork workflows are not triggered).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: util-linux/util-linux
+      ref:
+        description: branch, tag or commit
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - { COMPILER: "gcc",   COMPILER_VERSION: "15", SANITIZE: "yes"  }
+          - { COMPILER: "gcc",   COMPILER_VERSION: "15", SANITIZE: "no"   }
+          - { COMPILER: "clang", COMPILER_VERSION: "23", SANITIZE: "yes"  }
+          - { COMPILER: "clang", COMPILER_VERSION: "23", SANITIZE: "no"   }
+    env: ${{ matrix.env }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Ubuntu setup
+        run: |
+          git log -1 --format='%H %s'
+          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
+            .github/workflows/cibuild-setup-ubuntu.sh
+      - name: Configure
+        run: .github/workflows/cibuild.sh CONFIGUREFAST
+      - name: Code checks
+        run: .github/workflows/cibuild.sh CODECHECK
+      - name: Configure & Make
+        run: .github/workflows/cibuild.sh MAKE
+      - name: Check
+        run: |
+          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
+            .github/workflows/cibuild.sh CHECK
+      - name: Make install
+        run: .github/workflows/cibuild.sh INSTALL
+
+  meson:
+    runs-on: ubuntu-latest
+    env:
+      COMPILER: gcc
+      COMPILER_VERSION: 15
+      SANITIZE: no
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Ubuntu setup
+        run: |
+          sudo --preserve-env=COMPILER,COMPILER_VERSION,SANITIZE \
+            .github/workflows/cibuild-setup-ubuntu.sh
+      - name: Meson configure
+        run: .github/workflows/cibuild.sh MESONCONF
+      - name: Meson build
+        run: .github/workflows/cibuild.sh MESONBUILD
+      - name: Meson selective build
+        run: .github/workflows/cibuild.sh MESONSELECTIVE
+      - name: Check
+        run: .github/workflows/cibuild.sh CHECK
+
+  build-compat:
+    name: build (compat, ubuntu:18.04)
+    runs-on: ubuntu-latest
+    env:
+      COMPILER: none
+    container:
+      image: ubuntu:18.04
+    steps:
+      # actions/checkout@v4 needs a newer glibc than 18.04 has
+      - name: Checkout
+        run: |
+          apt-get update -q
+          apt-get install -y -q git ca-certificates
+          git clone -q "https://github.com/${{ inputs.repo }}.git" .
+          git checkout -q "${{ inputs.ref }}"
+          git log -1 --format='%H %s'
+      - name: Ubuntu setup
+        run: .github/workflows/cibuild-setup-ubuntu.sh
+      - name: Configure
+        run: .github/workflows/cibuild.sh CONFIGUREFAST
+      - name: Code checks
+        run: .github/workflows/cibuild.sh CODECHECK
+      - name: Configure & Make
+        run: .github/workflows/cibuild.sh MAKE
+      - name: Check
+        run: .github/workflows/cibuild.sh CHECK
