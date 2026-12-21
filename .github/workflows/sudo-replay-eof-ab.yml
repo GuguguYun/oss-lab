@@ -4,7 +4,8 @@ name: sudo replay of short I/O logs A/B
 # sessions whose ttyout (plain and gzip) is shorter than the timing file
 # says, under valgrind (scripts/sudo-replay-eof-ab.sh).  A second build
 # with -ftrivial-auto-var-init=pattern fills uninitialized locals with a
-# fixed pattern, so a read of one shows up the same way on every run.
+# fixed pattern, so a read of one shows up the same way on every run
+# (configured with --disable-hardening, which would add =zero).
 
 on:
   workflow_dispatch:
@@ -55,10 +56,12 @@ jobs:
           sudo apt-get install -y -qq clang >/dev/null
           for v in base head; do cp -a $v $v-pat; cp -a $v $v-clangpat; done
           for v in base head base-pat head-pat base-clangpat head-clangpat; do
-            cc=gcc cflags="-g -O2"
-            case $v in *-pat) cflags="$cflags -ftrivial-auto-var-init=pattern" ;; esac
-            case $v in *-clangpat) cc=clang cflags="$cflags -ftrivial-auto-var-init=pattern" ;; esac
-            (cd $v && ./configure --disable-shared --disable-nls CC=$cc CFLAGS="$cflags" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1) || { tail -50 $v/make.log; exit 1; }
+            # The pattern builds need --disable-hardening, which otherwise
+            # appends -ftrivial-auto-var-init=zero (m4/hardening.m4).
+            cc=gcc cflags="-g -O2" extra=
+            case $v in *-pat) cflags="$cflags -ftrivial-auto-var-init=pattern" extra=--disable-hardening ;; esac
+            case $v in *-clangpat) cc=clang cflags="$cflags -ftrivial-auto-var-init=pattern" extra=--disable-hardening ;; esac
+            (cd $v && ./configure --disable-shared --disable-nls $extra CC=$cc CFLAGS="$cflags" > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1) || { tail -50 $v/make.log; exit 1; }
             echo "$v: $(grep -m1 -E ' -c .*sudoreplay\.c' $v/make.log | grep -oE '^[^ ]+|-O[0-9s]|-ftrivial[^ ]*' | tr '\n' ' ')"
           done
           gcc --version | head -1; clang --version | head -1
