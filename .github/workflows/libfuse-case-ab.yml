@@ -106,14 +106,19 @@ jobs:
           } > results.md
           for s in $(cat sides.txt); do
             rc=0
-            env FUSE_TEST_CI_BUILD=1 FUSE_TEST_INSTALL_PREFIX="$PWD/install-$s" \
-              python3 src-$s/test/run-tests.py --build-dir "build-$s" --setuid-helpers \
-                "${sel[@]}" --repeat "$REPEAT" -j 1 --run-dir "$PWD/work/run-$s" --print-err \
-                > "run-$s.log" 2>&1 || rc=$?
+            : > "run-$s.log"
+            # One run directory per repeat: a failed test keeps its own, and
+            # the next repeat of it would trip over what that one left
+            for i in $(seq "$REPEAT"); do
+              env FUSE_TEST_CI_BUILD=1 FUSE_TEST_INSTALL_PREFIX="$PWD/install-$s" \
+                python3 src-$s/test/run-tests.py --build-dir "build-$s" --setuid-helpers \
+                  "${sel[@]}" -j 1 --run-dir "$PWD/work/run-$s-$i" --print-err \
+                  >> "run-$s.log" 2>&1 || rc=$?
+            done
             for t in $TESTS; do
-              p=$(grep -cE "^PASS +$t( |$)" "run-$s.log" || true)
-              f=$(grep -cE "^FAIL +$t( |$)" "run-$s.log" || true)
-              k=$(grep -cE "^SKIP +$t( |$)" "run-$s.log" || true)
+              p=$(grep -cE "^\+ +[0-9.]+s PASS +$t( |$)" "run-$s.log" || true)
+              f=$(grep -cE "^\+ +[0-9.]+s FAIL +$t( |$)" "run-$s.log" || true)
+              k=$(grep -cE "^\+ +[0-9.]+s SKIP +$t( |$)" "run-$s.log" || true)
               echo "| $s | $t | $p | $f | $k |" >> results.md
             done
             {
