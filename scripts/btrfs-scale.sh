@@ -202,6 +202,11 @@ for n in $sizes; do
 			rm -f "$W/stream"
 		done
 		umount "$W/mnt"; offline_checks "$n" ;;
+	reflink)
+		# one 4 KiB data extent cloned to n offsets of the same file (n + 1 references)
+		mount_empty
+		t reflink-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" reflink "$W/mnt/f" "$n"
+		sync; umount "$W/mnt"; offline_checks "$n" ;;
 	send-files)
 		# full send of one snapshot with n files, then receive it
 		mount_empty

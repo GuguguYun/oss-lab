@@ -1,0 +1,100 @@
+name: btrfs-progs check lowmem profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "btrfs-progs to profile <owner/repo>@<ref>"
+        default: kdave/btrfs-progs@devel
+      plan:
+        description: "<case>:<n> [<n>...];... one job per case and n (cases of scripts/btrfs-profile.sh: snapshots, send-multi, reflink)"
+        default: "snapshots:1000;send-multi:1000"
+      limit:
+        description: seconds before a check run is killed
+        default: "900"
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") as $p | $p[1] | split(" ")[] | select(length > 0) | {case: $p[0], n: .}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  profile:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.case }} ${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake pkg-config gcc liblzo2-dev libzstd-dev \
+            libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev time moreutils
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" linux-tools-generic ||
+            sudo apt-get install -y -q linux-tools-common linux-tools-azure || true
+          perf=perf
+          perf --version || perf=$(ls /usr/lib/linux-tools/*/perf | head -1)
+          "$perf" --version
+          echo "PERF=$perf" >> "$GITHUB_ENV"
+          git clone -q --depth 1 https://github.com/brendangregg/FlameGraph.git FlameGraph
+
+      - name: Build btrfs-progs with frame pointers
+        run: |
+          spec="${{ inputs.repo }}"
+          git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" bp
+          git -C bp log -1 --format='%H %s'
+          (cd bp && ./autogen.sh && ./configure --disable-documentation --disable-python \
+            CFLAGS="-O2 -g -fno-omit-frame-pointer") > configure.log 2>&1 || { tail -50 configure.log; exit 1; }
+          make -C bp -j "$(nproc)" btrfs mkfs.btrfs > make.log 2>&1 || { tail -50 make.log; exit 1; }
+          bp/btrfs --version
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          sudo modprobe btrfs
+          sudo mkdir -p /mnt/w
+          sudo mount -t tmpfs -o size=13g tmpfs /mnt/w
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+
+      - name: Profile
+        env:
+          CASE: ${{ matrix.case }}
+          N: ${{ matrix.n }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          {
+            echo "btrfs-progs: ${{ inputs.repo }} ($(git -C bp log -1 --format='%h %s'))"
+            echo
+            sudo W=/mnt/w LIMIT="$LIMIT" PERF="$PERF" FG="$PWD/FlameGraph" \
+              bash scripts/btrfs-profile.sh "$CASE" "$N" "$PWD/bp" "$PWD/out"
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          cp bp/btrfs out/
+          sudo chmod -R a+rX out
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile-${{ matrix.case }}-${{ matrix.n }}
+          path: |
+            results.md
+            out/
+          if-no-files-found: ignore
