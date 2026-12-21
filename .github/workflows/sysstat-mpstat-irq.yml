@@ -1,0 +1,143 @@
+name: sysstat mpstat with many interrupts (ASan)
+
+# mpstat -I with a /proc/interrupts of about 4096 lines, two ways:
+# - sysstat test mode (-DTEST): tests/root1..3 copied from the source tree
+#   with synthetic interrupt lines added, ASan builds of base and head;
+# - this runner: an inflated copy of /proc/interrupts bind-mounted over the
+#   real one in a private mount namespace, for Ubuntu's own mpstat and for
+#   base and head built with default flags and with ASan.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<branch>"
+        default: sysstat/sysstat@master
+      head:
+        description: "candidate <owner/repo>@<branch>"
+        default: sysstat/sysstat@master
+      lines:
+        description: interrupt lines for the test mode runs
+        default: "4090 4093 4094 4096 4100 5000"
+      real_lines:
+        description: interrupt lines for the runs on this runner
+        default: "4093 4094 4096 5000"
+
+jobs:
+  irq:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q sysstat
+          asan="-O1 -g -fsanitize=address -fno-omit-frame-pointer"
+          opts="--disable-nls --disable-sensors --disable-pcp"
+          gen=$PWD/gen
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            cp -a $side $side-test
+            cp -a $side $side-plain
+            # ASan, test mode reading $gen/tests/root*
+            (cd $side-test && CFLAGS="$asan" LDFLAGS="-fsanitize=address" ./configure $opts \
+                sa_lib_dir=. sar_dir=. conf_dir=. conf_file=sysstat.sysconfig sa_dir=tests \
+                --enable-debuginfo --disable-stripping > ../$side-test-configure.log &&
+              make simtest TFLAGS="-DTEST -DPRE_TESTDIR=\\\"$gen\\\"" > ../$side-test-make.log 2>&1)
+            # ASan, normal build
+            (cd $side && CFLAGS="$asan" LDFLAGS="-fsanitize=address" ./configure $opts \
+                --enable-debuginfo --disable-stripping > ../$side-configure.log &&
+              make mpstat > ../$side-make.log 2>&1)
+            # Default compiler flags, like a distribution build
+            (cd $side-plain && ./configure $opts > ../$side-plain-configure.log &&
+              make mpstat > ../$side-plain-make.log 2>&1)
+          done
+          ls -l base*/mpstat head*/mpstat
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+          which llvm-symbolizer || echo "no llvm-symbolizer"
+
+      - name: Test mode
+        run: |
+          {
+            echo "### Test mode (-DTEST), ASan"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo
+            echo "hard: /proc/interrupts has the given number of lines, /proc/softirqs unchanged (10)."
+            echo "soft: /proc/softirqs has the given number of lines, /proc/interrupts unchanged (43)."
+            echo
+            echo "| build | lines | command | exit | fault | output lines | widest table | JSON |"
+            echo "|---|---|---|---|---|---|---|---|"
+            for n in ${{ inputs.lines }}; do
+              scripts/sysstat/mpstat-irq-gen.sh base gen $n 0
+              for side in base head; do
+                scripts/sysstat/mpstat-irq.sh test "$side hard" $PWD/$side-test/mpstat $PWD/gen $n
+              done
+            done
+            for n in ${{ inputs.lines }}; do
+              scripts/sysstat/mpstat-irq-gen.sh base gen 0 $n
+              for side in base head; do
+                scripts/sysstat/mpstat-irq.sh test "$side soft" $PWD/$side-test/mpstat $PWD/gen $n
+              done
+            done
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: This runner, /proc/interrupts bind-mounted
+        run: |
+          fake=$PWD/fake
+          count() { awk 'NR > 1 { c = index($0, ":"); if (c > 1 && c < 17) n++ } END { print n + 0 }' "$1"; }
+          {
+            echo
+            echo "### This runner: $(nproc) CPUs, $(count /proc/interrupts) lines in the real /proc/interrupts, $(uname -r)"
+            echo
+            echo "Ubuntu: $(/usr/bin/mpstat -V 2>&1 | head -1). Compiler defaults: $(echo | gcc -dM -E - | grep -oE '__SSP_[A-Z]*__ [0-9]|_FORTIFY_SOURCE [0-9]' | tr '\n' ' ')"
+            echo
+            echo "| build | lines | command | exit | fault | output lines | widest table | JSON |"
+            echo "|---|---|---|---|---|---|---|---|"
+            for n in real ${{ inputs.real_lines }}; do
+              if [ $n = real ]; then
+                scripts/sysstat/mpstat-irq-gen.sh --real $fake 0
+              else
+                scripts/sysstat/mpstat-irq-gen.sh --real $fake $n
+              fi
+              sudo unshare -m --propagation private sh -c \
+                "mount --bind $fake/interrupts /proc/interrupts && cat /proc/interrupts" > proc-seen.txt
+              label="$(count $fake/interrupts) (/proc shows $(count proc-seen.txt))"
+              for b in "Ubuntu:/usr/bin/mpstat" "base -O2:$PWD/base-plain/mpstat" "head -O2:$PWD/head-plain/mpstat" \
+                       "base ASan:$PWD/base/mpstat" "head ASan:$PWD/head/mpstat"; do
+                scripts/sysstat/mpstat-irq.sh real "${b%%:*}" "${b#*:}" $fake "$label" short
+              done
+            done
+          } | tee results-real.md
+          cat results-real.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Details
+        if: always()
+        run: |
+          {
+            echo
+            echo '<details><summary>first report of each kind</summary>'
+            echo
+            echo '```'
+            # First report for each build label
+            awk '/^== / { hdr = $0; split(substr($0, 4), a, ","); lab = a[1]; next }
+                 /ERROR: AddressSanitizer|stack smashing/ && !seen[lab]++ { print hdr; p = 30 }
+                 p > 0 { print; p-- }' details.txt | head -250
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            results*.md
+            details.txt
+            *-configure.log
+            *-make.log
