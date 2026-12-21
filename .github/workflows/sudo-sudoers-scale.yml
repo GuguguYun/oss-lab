@@ -1,0 +1,187 @@
+name: sudo sudoers at scale A/B
+
+# visudo -c, cvtsudoers (sudoers / json / csv / ldif output, ldif input,
+# merging several files, -m/-p filters, -e, -d), testsudoers and an installed
+# sudo -l / -ll / -l <cmd> on generated sudoers trees: many rules, aliases,
+# nested aliases, Defaults of every binding, thousands of @includedir files,
+# @include chains, a user in thousands of groups, netgroups, wide LDIF roles.
+# Each variant is installed into its own prefix (/opt/sudo-<variant>);
+# sudo -l reads the generated file through a bind mount over its sudoers.
+# Ubuntu's own visudo / cvtsudoers / sudo are timed too.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref> (branch, tag or commit)"
+        default: sudo-project/sudo@main
+      head:
+        description: "candidate <owner/repo>@<ref> (branch, tag or commit)"
+        default: sudo-project/sudo@main
+      variants:
+        description: "builds to run: base head base-asan head-asan (asan = --enable-sanitizer)"
+        default: "base base-asan"
+      plan:
+        description: "<shape>:<sizes>;... (shapes of scripts/sudo-sudoers-gen.py)"
+        default: "rules:1000 10000 30000 100000;aliases:1000 10000 30000 100000;alias-chain:1000 10000 30000 100000;alias-dag:20 25 30 35 40;defaults:1000 10000 30000 100000;includedir:1000 10000 30000 100000;include-chain:100 127 128 129 1000;groups:1000 3000 10000 30000;netgroup:1000 10000 100000;merge-disjoint:1000 4000 16000 64000;merge-same:1000 4000 16000 64000;merge-alias:1000 4000 16000 64000;merge-defaults:1000 4000 16000 64000;ldif-wide:1000 10000 100000"
+      ubuntu:
+        description: also run the sudo that ships with the runner (Ubuntu 24.04)
+        type: boolean
+        default: true
+      limit:
+        description: seconds per command
+        default: "300"
+      asan_options:
+        description: ASAN_OPTIONS for the sanitizer builds
+        default: "detect_leaks=0"
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      variants: ${{ steps.plan.outputs.variants }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+          VARIANTS: ${{ inputs.variants }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {shape: .[0], sizes: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+          echo "variants=$(printf '%s\n' $VARIANTS | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prep
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.prep.outputs.variants) }}
+    name: build ${{ matrix.variant }}
+    steps:
+      - name: Build and install into /opt/sudo-${{ matrix.variant }}
+        run: |
+          v=${{ matrix.variant }}
+          sudo apt-get update -q
+          sudo apt-get install -y -q libpam0g-dev
+          case $v in head*) spec="${{ inputs.head }}" ;; *) spec="${{ inputs.base }}" ;; esac
+          git init -q src
+          git -C src fetch -q --depth 1 "https://github.com/${spec%@*}.git" "${spec#*@}"
+          git -C src checkout -q FETCH_HEAD
+          git -C src log -1 --format="$v: %H %s"
+          prefix=/opt/sudo-$v
+          opts="--prefix=$prefix --sysconfdir=$prefix/etc --with-rundir=$prefix/run --with-vardir=$prefix/var"
+          case $v in *-asan)
+            opts="$opts --enable-sanitizer"
+            export CFLAGS="-O1 -g -fno-omit-frame-pointer" ;;
+          esac
+          (cd src && ./configure $opts > ../configure.log 2>&1) || { tail -50 configure.log; exit 1; }
+          make -C src -j"$(nproc)" > make.log 2>&1 || { tail -80 make.log; exit 1; }
+          sudo make -C src install DESTDIR=$PWD/stage > install.log 2>&1 || { tail -50 install.log; exit 1; }
+          ts=src/plugins/sudoers/.libs/testsudoers
+          [ -f $ts ] || ts=src/plugins/sudoers/testsudoers
+          sudo cp $ts stage$prefix/testsudoers
+          git -C src rev-parse HEAD | sudo tee stage$prefix/commit.txt
+          sudo tar -C stage -cpf sudo-$v.tar opt
+          tar -tvf sudo-$v.tar | grep -E 'bin/sudo$|visudo$|cvtsudoers$|testsudoers$|sudoers.so$|etc/sudoers$'
+          file stage$prefix/testsudoers
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sudo-${{ matrix.variant }}
+          path: sudo-${{ matrix.variant }}.tar
+
+  bench:
+    needs: [prep, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.shape }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sudo-*
+          path: dl
+          merge-multiple: true
+
+      - name: Install builds
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q time
+          for t in dl/sudo-*.tar; do sudo tar -C / -xpf "$t"; done
+          ls -l /opt/sudo-*/bin/sudo /opt/sudo-*/sbin/visudo /opt/sudo-*/bin/cvtsudoers /opt/sudo-*/testsudoers
+          for v in ${{ inputs.variants }}; do
+            echo "$v: $(cat /opt/sudo-$v/commit.txt) $(sudo /opt/sudo-$v/bin/sudo -V | head -1)"
+          done
+          dpkg-query -W -f '${Package} ${Version}\n' sudo
+          ls -l /usr/bin/sudo /usr/sbin/visudo /usr/bin/cvtsudoers || true
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+          uname -a; nproc; free -m; df -h .
+          grep -E '^(group|netgroup):' /etc/nsswitch.conf
+
+      - name: Benchmark
+        env:
+          SHAPE: ${{ matrix.shape }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          builds=
+          for v in ${{ inputs.variants }}; do builds="$builds $v=/opt/sudo-$v"; done
+          [ "${{ inputs.ubuntu }}" = true ] && builds="$builds ubuntu=/usr"
+          mkdir work
+          {
+            echo "### $SHAPE"
+            echo
+            echo "base: ${{ inputs.base }}, head: ${{ inputs.head }}; commits:$(for v in ${{ inputs.variants }}; do printf ' %s %.9s' $v "$(cat /opt/sudo-$v/commit.txt)"; done); ubuntu: $(dpkg-query -W -f '${Version}' sudo)"
+            echo
+            echo "| shape | n | build | command | seconds | max RSS (MB) | exit | stderr lines | output |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            sudo env BUILDS="$builds" WORK="$PWD/work" GEN="$PWD/scripts/sudo-sudoers-gen.py" \
+              LIMIT="${{ inputs.limit }}" ASAN_OPTIONS="${{ inputs.asan_options }}" \
+              UBSAN_OPTIONS=print_stacktrace=1 \
+              bash scripts/sudo-sudoers-scale.sh "$SHAPE" $SIZES
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stderr samples
+        if: always()
+        run: |
+          mkdir -p samples
+          [ -d work/log ] || exit 0
+          sudo chown -R "$(id -u)" work || true
+          for f in work/log/*.err; do
+            [ -s "$f" ] || continue
+            { echo "== $f ($(wc -l < "$f") lines)"; head -20 "$f"; } >> samples/stderr.txt
+          done
+          for f in work/log/*.out; do
+            [ -s "$f" ] || continue
+            { echo "== $f ($(wc -l < "$f") lines)"; head -8 "$f"; } >> samples/stdout.txt
+          done
+          if [ -f samples/stderr.txt ]; then
+            {
+              echo
+              echo "<details><summary>stderr samples</summary>"
+              echo
+              echo '```'
+              head -c 40000 samples/stderr.txt
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for f in samples/*.txt; do head -c 2000000 "$f" > "$f.head" && mv "$f.head" "$f"; done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.shape }}
+          path: |
+            results.md
+            samples
