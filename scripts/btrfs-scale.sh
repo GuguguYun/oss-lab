@@ -217,8 +217,8 @@ for n in $sizes; do
 			umount "$W/dst"; rm -f "$W/dimg" "$W/stream"
 		done
 		umount "$W/mnt"; offline_checks "$n" ;;
-	convert)
-		gen files "$n"
+	convert|convert-4k)
+		if [ $test = convert ]; then gen files "$n"; else gen 4k "$n"; fi
 		rm -f "$W/ext4.img"; truncate -s 8G "$W/ext4.img"
 		mkfs.ext4 -q -F -d "$W/src" "$W/ext4.img"
 		for side in "${sides[@]}"; do
@@ -228,6 +228,82 @@ for n in $sizes; do
 			rm -f "$W/img"
 		done
 		rm -f "$W/ext4.img" ;;
+	qgroup-check|snap-flat)
+		# n snapshots of one subvolume, added between sizes; qgroup-check: quota on and
+		# ${QFILES:-100000} files of 4 KiB; snap-flat: no quota, ${QFILES:-100000} small files in one directory
+		if [ -z "${made:-}" ]; then
+			mount_empty
+			if [ $test = qgroup-check ]; then
+				"${bin[$first]}/btrfs" quota enable "$W/mnt"
+				"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+				python3 "$here/btrfs-gen.py" 4k "${QFILES:-100000}" "$W/mnt/src"
+			else
+				"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+				python3 "$here/btrfs-gen.py" flat "${QFILES:-100000}" "$W/mnt/src"
+			fi
+			mkdir "$W/mnt/snaps"; made=0
+		else
+			mount -o loop "$W/img" "$W/mnt"
+		fi
+		python3 "$here/btrfs-subvols.py" snapmany "$W/mnt/src" "$W/mnt/snaps" "$n" "$made"; made=$n
+		[ $test = qgroup-check ] && "${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		umount "$W/mnt"
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
+			[ $test = qgroup-check ] && t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
+		done ;;
+	restore-frag)
+		# one preallocated extent, 4 KiB written every 8 KiB: n file extent items into the same disk extent
+		mount_empty
+		python3 -c "
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o644)
+os.posix_fallocate(fd, 0, int(sys.argv[2]) * 8192)
+for i in range(int(sys.argv[2])):
+    os.pwrite(fd, b'y' * 4096, i * 8192)
+os.close(fd)" "$W/mnt/big" "$n"
+		umount "$W/mnt"
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			rm -rf "$W/restore"; mkdir "$W/restore"
+			t restore "$side" "$n" "$b/btrfs" restore "$W/img" "$W/restore"
+			rm -rf "$W/restore"
+			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
+		done ;;
+	qgroup-children)
+		# n subvolume qgroups, all members of 1/0
+		mount_empty
+		"${bin[$first]}/btrfs" quota enable "$W/mnt"
+		python3 "$here/btrfs-subvols.py" create "$W/mnt" "$n"
+		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		"${bin[$first]}/btrfs" qgroup create 1/0 "$W/mnt"
+		for id in $("${bin[$first]}/btrfs" subvolume list "$W/mnt" | awk '{print $2}'); do
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$id" 1/0 "$W/mnt"
+		done
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			T_OUT=$W/list t qgroup-show-c "$side" "$n" "$b/btrfs" qgroup show -c "$W/mnt"
+			note qgroup-show-c-output "$n" "$side" "$(wc -c < "$W/list") bytes, $(wc -l < "$W/list") lines"
+			T_OUT=$W/list t qgroup-show-p "$side" "$n" "$b/btrfs" qgroup show -p "$W/mnt"
+			note qgroup-show-p-output "$n" "$side" "$(wc -c < "$W/list") bytes"
+			t qgroup-show-c-json "$side" "$n" "$b/btrfs" --format json qgroup show -c "$W/mnt"
+		done
+		umount "$W/mnt" ;;
+	nested)
+		# a chain of n subvolumes, each created inside the previous one
+		mount_empty
+		"${bin[$first]}/btrfs" quota enable "$W/mnt"
+		t create-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" nested "$W/mnt" "$n"
+		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			T_OUT=$W/list t subvol-list "$side" "$n" "$b/btrfs" subvolume list "$W/mnt"
+			note subvol-list-output "$n" "$side" "$(wc -l < "$W/list") lines, longest $(awk '{ if (length > m) m = length } END { print m + 0 }' "$W/list") chars"
+			t subvol-list-a "$side" "$n" "$b/btrfs" subvolume list -a "$W/mnt"
+			t qgroup-show "$side" "$n" "$b/btrfs" qgroup show "$W/mnt"
+		done
+		umount "$W/mnt"; offline_checks "$n" ;;
 	*)
 		echo "unknown test $test" >&2; exit 2 ;;
 	esac

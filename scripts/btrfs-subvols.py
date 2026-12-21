@@ -3,7 +3,8 @@
 
 usage:
   btrfs-subvols.py create <parent dir> <n>          n subvolumes v000000.. in <parent dir>
-  btrfs-subvols.py snapmany <subvol> <dir> <n>      n read-only snapshots of <subvol> in <dir>
+  btrfs-subvols.py nested <parent dir> <n>          a chain of n subvolumes, each inside the previous
+  btrfs-subvols.py snapmany <subvol> <dir> <n> [first]  read-only snapshots first..n-1 of <subvol>
   btrfs-subvols.py snapchain <subvol> <dir> <n>     n read-only snapshots, one small file
                                                     written into <subvol> before each
 """
@@ -29,10 +30,19 @@ def main():
         for i in range(n):
             fcntl.ioctl(pfd, IOC_SUBVOL_CREATE_V2, vol_args(0, 0, "v%06d" % i), True)
         return
+    if mode == "nested":
+        fd, n = os.open(sys.argv[2], os.O_RDONLY | os.O_DIRECTORY), int(sys.argv[3])
+        for _ in range(n):
+            fcntl.ioctl(fd, IOC_SUBVOL_CREATE_V2, vol_args(0, 0, "v"), True)
+            nfd = os.open("v", os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return
     src, dest, n = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    first = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     sfd = os.open(src, os.O_RDONLY | os.O_DIRECTORY)
     dfd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
-    for i in range(n):
+    for i in range(first, n):
         if mode == "snapchain":
             fd = os.open("c%06d" % i, os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=sfd)
             os.write(fd, b"change %d\n" % i)

@@ -11,6 +11,7 @@ modes:
   deep       n nested directories (one level each), one file at the bottom
   xattrs     n files of 64 bytes, each with two user xattrs, 1000 per directory
   data       n files of 8 KiB compressible text, 1000 per directory
+  4k         n files of 4 KiB (one data block, not inlined), 1000 per directory
   subvols    n directories under s/, one file in each (for --subvol / subvolume tests)
   flagdirs   n files, 1000 per directory (same as files; the caller adds --inode-flags)
 """
@@ -82,6 +83,8 @@ def main():
         chunked(root, n, 1000, make)
     elif mode == "data":
         chunked(root, n, 1000, lambda dfd, i: write(dfd, "f%07d" % i, TEXT))
+    elif mode == "4k":
+        chunked(root, n, 1000, lambda dfd, i: write(dfd, "f%07d" % i, (b"%07d" % i) * 585 + b"x"))
     elif mode == "subvols":
         os.mkdir("s", dir_fd=rfd)
         sfd = os.open("s", os.O_RDONLY | os.O_DIRECTORY, dir_fd=rfd)
