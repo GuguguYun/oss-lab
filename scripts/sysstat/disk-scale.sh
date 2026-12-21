@@ -6,6 +6,7 @@
 #   linked:   link i points to loop device i (every disk has a WWN)
 # disk-scale.sh <dangling|linked> "<sizes>" <label>=<dir with sadc, sar, iostat>...
 # Prints markdown tables; strace call counts go to strace.md.
+# ONLY: extended regex, run only the commands it matches (sar needs sadc).
 set -u
 
 mode=$1 sizes=$2
@@ -46,6 +47,7 @@ make_links() {
 run() {
 	local n=$1 label=$2 name=$3 rc s e
 	shift 3
+	[[ $name =~ ${ONLY:-.} ]] || return
 	if grep -qxF "$label $name" "$work/skip.txt"; then
 		printf '| %s | %s | %s | `%s` | skipped (over %ss at a smaller size) | | | | |\n' \
 			"$mode" "$n" "$label" "$name" "$limit"
@@ -68,6 +70,7 @@ calls() {
 trace() {
 	local n=$1 label=$2 name=$3 out=$work/strace.txt
 	shift 3
+	[[ $name =~ ${ONLY:-.} ]] || return
 	sudo strace -f -c -o "$out" -e trace=readlink,access,faccessat,faccessat2,openat,getdents64 \
 		"$@" > /dev/null 2>&1
 	printf '| %s | %s | %s | `%s` | %s | %s | %s | %s |\n' "$mode" "$n" "$label" "$name" \

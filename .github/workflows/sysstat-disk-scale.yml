@@ -15,6 +15,9 @@ on:
       modes:
         description: 'JSON list: dangling (no disk has a wwn link), linked (every disk has one)'
         default: '["dangling", "linked"]'
+      only:
+        description: extended regex of the commands to run (sar needs sadc)
+        default: "."
 
 jobs:
   bench:
@@ -77,6 +80,7 @@ jobs:
           cat results.md >> "$GITHUB_STEP_SUMMARY"
         env:
           MODE: ${{ matrix.mode }}
+          ONLY: ${{ inputs.only }}
 
       - uses: actions/upload-artifact@v4
         if: always()
