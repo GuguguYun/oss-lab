@@ -309,6 +309,13 @@ profile() {
 	local b=$1 n=$2
 	setup_build "$b"
 	[[ $KIND == src ]] || return 0
+	# dinfo() and friends turn xtrace off unless --debug is given, keep it on
+	local pcopy=$work/prof-$LABEL
+	rm -rf "$pcopy"
+	cp -a "$BASEDIR" "$pcopy"
+	sed -i 's/^\([[:space:]]*\)set +x$/\1:/' "$pcopy/dracut-logger.sh"
+	BASEDIR=$pcopy
+	DRACUT=("$pcopy/dracut.sh" --local)
 	prep "$n"
 	build_prep "$n"
 	local tr=$profdir/$scenario-$LABEL-$n.trace out=$work/out/profile.img
@@ -320,6 +327,7 @@ profile() {
 	end=$EPOCHREALTIME
 	build_unprep "$n"
 	rm -f "$out"
+	rm -rf "$pcopy"
 	echo "#### xtrace profile: $scenario n=$n build $LABEL ($(awk -v a="$start" -v b="$end" 'BEGIN { printf "%.1f", b - a }') s with xtrace, $(wc -l < "$tr") trace lines)"
 	echo
 	echo "| seconds | count | file:line | first command |"
