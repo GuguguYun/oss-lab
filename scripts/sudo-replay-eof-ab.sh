@@ -1,10 +1,11 @@
 #!/bin/bash
 # Replay sessions whose ttyout ends before the timing file does, with
 # sudoreplay from a base and a head tree, under valgrind.
-# usage: sudo-replay-eof-ab.sh <base build dir> <head build dir> <out dir>
+# usage: sudo-replay-eof-ab.sh <base build dir> <head build dir> <out dir> [novg]
+# With "novg" the replays run without valgrind.
 # Prints markdown table rows; full logs go to <out>.
 set -u
-base=$1 head=$2 out=$3
+base=$1 head=$2 out=$3 mode=${4:-vg}
 mkdir -p "$out/sessions"
 
 # mk NAME TTYOUT_BYTES TIMING_BYTES plain|gz
@@ -30,10 +31,13 @@ for s in full short empty full-gz short-gz; do
 	for v in base head; do
 		if [ $v = base ]; then b=$base; else b=$head; fi
 		tag=$s-$v
-		valgrind -q --error-exitcode=99 --track-origins=yes --log-file="$out/$tag.vg" \
-			"$b/plugins/sudoers/sudoreplay" -m 0 "$out/sessions/$s" \
+		vg=()
+		[ "$mode" = vg ] && vg=(valgrind -q --error-exitcode=99 --track-origins=yes --log-file="$out/$tag.vg")
+		: > "$out/$tag.vg"
+		"${vg[@]}" "$b/plugins/sudoers/sudoreplay" -m 0 "$out/sessions/$s" \
 			< /dev/null > "$out/$tag.out" 2> "$out/$tag.err"
 		rc=$?
+		[ $rc -gt 128 ] && rc="$rc (signal $((rc - 128)))"
 		errs=$(grep -c 'Use of uninitialised\|Conditional jump or move depends on uninitialised\|Invalid read' "$out/$tag.vg")
 		echo "| $s | $v | $rc | $errs | $(wc -c < "$out/$tag.out") | \`$(head -1 "$out/$tag.err" | sed "s|$out/sessions/||" | cut -c1-120 | tr '|' ' ')\` |"
 	done
