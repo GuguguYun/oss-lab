@@ -57,21 +57,19 @@ jobs:
         with:
           repository: ${{ inputs.base_repo }}
           ref: ${{ inputs.base_ref }}
-          path: src-base
+          path: src
 
-      - name: Check out head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          repository: ${{ inputs.head_repo }}
-          ref: ${{ inputs.head_ref }}
-          path: src-head
-
-      - name: Record tested commits
+      - name: Fetch head
+        env:
+          HEAD_REPO: ${{ inputs.head_repo }}
+          HEAD_REF: ${{ inputs.head_ref }}
         run: |
-          echo "BASE_SHA=$(git -C src-base rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "HEAD_SHA=$(git -C src-head rev-parse HEAD)" >> "$GITHUB_ENV"
-          git -C src-base log -1 --format="base $BASE_LABEL: %H %s"
-          git -C src-head log -1 --format="head $HEAD_LABEL: %H %s"
+          git -C src fetch -q --no-tags --depth=1 "https://github.com/$HEAD_REPO.git" "$HEAD_REF"
+          echo "BASE_SHA=$(git -C src rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$(git -C src rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+          git -C src log -1 --format="base $BASE_LABEL: %H %s" HEAD
+          git -C src log -1 --format="head $HEAD_LABEL: %H %s" FETCH_HEAD
+          git -C src diff --stat HEAD FETCH_HEAD
 
       - name: Free disk space
         run: |
@@ -83,23 +81,33 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q libdbus-1-dev libxcb1-dev
 
-      - name: Build goose CLI (base, head)
+      # Base and head are built in the same tree: checking out head gives the
+      # files it changes a new mtime, so cargo rebuilds what differs and reuses
+      # the rest. Two trees sharing one target dir do not work: cargo keys path
+      # packages by their workspace-relative path and hands back base's build.
+      - name: Build goose CLI (base, then head in the same tree)
+        working-directory: src
         run: |
-          mkdir -p bin
-          for side in base head; do
-            if [ $side = head ] && [ "$HEAD_SHA" = "$BASE_SHA" ]; then
-              cp bin/goose-base bin/goose-head
-              continue
+          build() {
+            rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+            cargo build --locked -p goose-cli --bin goose
+            cp "$CARGO_TARGET_DIR/debug/goose" "$GITHUB_WORKSPACE/bin/goose-$1"
+          }
+          mkdir -p "$GITHUB_WORKSPACE/bin"
+          build base
+          if [ "$HEAD_SHA" = "$BASE_SHA" ]; then
+            cp "$GITHUB_WORKSPACE/bin/goose-base" "$GITHUB_WORKSPACE/bin/goose-head"
+          else
+            git checkout -q -f --detach "$HEAD_SHA"
+            build head
+            if cmp -s "$GITHUB_WORKSPACE/bin/goose-base" "$GITHUB_WORKSPACE/bin/goose-head" &&
+                ! git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- ':(glob)crates/*/src/**' Cargo.lock; then
+              echo "::error::head changes crates/*/src but its goose binary is identical to base: stale build"
+              exit 1
             fi
-            (
-              cd src-$side
-              rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-              cargo build --locked -p goose-cli --bin goose
-            )
-            cp target/debug/goose bin/goose-$side
-          done
-          bin/goose-base --version
-          bin/goose-head --version
+          fi
+          "$GITHUB_WORKSPACE/bin/goose-base" --version
+          "$GITHUB_WORKSPACE/bin/goose-head" --version
           df -h /
 
       - name: Run scenarios
