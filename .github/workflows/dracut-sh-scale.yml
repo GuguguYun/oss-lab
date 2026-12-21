@@ -1,0 +1,105 @@
+name: dracut sh scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: "space-separated label=<owner/repo>@<ref> builds, timed on the same machine"
+        default: "main=dracut-ng/dracut@main"
+      ubuntu:
+        description: also time the dracut-core package of the runner's Ubuntu
+        type: boolean
+        default: true
+      scenarios:
+        description: JSON list of scenarios (kernel kmods tree flat install drivers omit dmods hostdevs lsinitrd)
+        default: '["kernel","kmods","tree","flat","install","drivers","omit","dmods","hostdevs","lsinitrd"]'
+      sizes:
+        description: sizes for all chosen scenarios (empty = per-scenario defaults in the script)
+        default: ""
+      limit:
+        description: stop growing a build once one run takes longer than this (seconds)
+        default: "300"
+      profile:
+        description: run the first build once more with xtrace and list the slowest source lines
+        type: boolean
+        default: true
+
+jobs:
+  scale:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenarios) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BUILDS: ${{ inputs.builds }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libkmod-dev pkg-config cpio zstd gawk time
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            sudo apt-get install -y -q --no-install-recommends dracut-core
+          fi
+
+      - name: Build
+        run: |
+          : > builds.txt
+          for spec in $BUILDS; do
+            label=${spec%%=*}
+            src=${spec#*=}
+            mkdir "src-$label"
+            git -C "src-$label" init -q
+            git -C "src-$label" fetch -q --depth 1 "https://github.com/${src%@*}.git" "${src#*@}"
+            git -C "src-$label" checkout -q FETCH_HEAD
+            git -C "src-$label" log -1 --format="$label: %H %s" | tee -a commits.txt
+            (cd "src-$label" && ./configure --disable-documentation --disable-dracut-cpio && make -j"$(nproc)") \
+              > "build-$label.log" 2>&1 || { tail -50 "build-$label.log"; exit 1; }
+            echo "$label=src:$PWD/src-$label" >> builds.txt
+          done
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            echo "ubuntu: dracut-core $(dpkg-query -W -f '${Version}' dracut-core)" | tee -a commits.txt
+            echo "ubuntu=sys:/usr/bin/dracut" >> builds.txt
+          fi
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          df -h / /var/tmp
+          ls /lib/modules/"$(uname -r)"
+          echo "kernel modules: $(wc -l < /lib/modules/$(uname -r)/modules.dep)"
+          echo "firmware files: $(find /lib/firmware -type f 2>/dev/null | wc -l)"
+          bash --version | head -1
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### dracut scenario: $SCENARIO"
+            echo
+            sed 's/^/- /' commits.txt
+            echo "- kernel $(uname -r), $(wc -l < /lib/modules/$(uname -r)/modules.dep) modules"
+            echo
+            echo "| scenario | N | build | time (s) | max RSS (MB) | exit | image | error lines (first) | slowest steps (-v output) | growth vs previous N |"
+            echo "|---|---|---|---|---|---|---|---|---|---|"
+            # shellcheck disable=SC2046
+            sudo -E WORK=/var/tmp/dsh scripts/dracut-sh-scale.sh -l "${{ inputs.limit }}" ${{ inputs.profile && '-p' || '' }} \
+              "$SCENARIO" "${{ inputs.sizes }}" $(cat builds.txt)
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          sudo chown -R "$(id -u)" logs profile || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dracut-${{ matrix.scenario }}
+          path: |
+            results.md
+            commits.txt
+            logs/
+            profile/
