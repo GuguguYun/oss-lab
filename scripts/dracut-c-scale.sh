@@ -436,6 +436,8 @@ $ORIGIN/../a:$ORIGIN/../b
 ${ORIGIN}/../a:${ORIGIN}/../b
 $ORIGIN/../$LIB:$ORIGIN/../b
 $ORIGIN/x:$ORIGIN/y:$ORIGIN/z:$ORIGIN/../b
+${ORIGIN}/../b
+$ORI/../b
 EOF2
         # real ELF files on the runner with two or more variables in R(UN)PATH
         scanelf -BRF '%r %F' /usr /opt 2> /dev/null | awk '{ r = $1; if (gsub(/\$/, "", r) >= 2) print $2 }' > "$W/rp-real.list"
