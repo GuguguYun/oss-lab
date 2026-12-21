@@ -1,0 +1,179 @@
+name: libfuse xfstests (passthrough daemons)
+
+# xfstests' generic tests against the libfuse example passthrough daemons,
+# set up as libfuse's xfstests/README.md describes (FSTYP=fuse through
+# mount.fuse.passthrough), each daemon built with ASan+UBSan and without.
+# Upstream CI does not run xfstests. Every daemon start and exit is logged
+# with its exit status, sanitizer reports go to log_path, and a test running
+# past the timeout gets its stacks saved before the FUSE connections are
+# aborted (scripts/libfuse-xfs*.sh).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: libfuse <owner/repo>
+        default: libfuse/libfuse
+      ref:
+        description: libfuse branch, tag or commit
+        default: master
+      daemons:
+        description: "example daemons: passthrough_ll passthrough_hp passthrough passthrough_fh"
+        default: passthrough_ll passthrough_hp passthrough
+      builds:
+        description: "asan (clang ASan+UBSan) and/or plain (clang -O2)"
+        default: asan plain
+      groups:
+        description: xfstests groups to run (generic tests only)
+        default: quick
+      exclude_groups:
+        description: xfstests groups to leave out
+        default: ""
+      exclude_tests:
+        description: tests to leave out, e.g. generic/013
+        default: ""
+      shards:
+        description: jobs per daemon and build
+        default: "4"
+      test_timeout:
+        description: seconds one test may run before it counts as a hang
+        default: "900"
+      budget:
+        description: minutes for ./check in one job
+        default: "300"
+      extra_opts:
+        description: mount options added for every daemon (e.g. default_permissions)
+        default: ""
+      xfstests_url:
+        description: xfstests git url
+        default: https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git
+      xfstests_ref:
+        description: xfstests branch or commit
+        default: master
+      runner:
+        description: runner image
+        default: ubuntu-24.04
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: matrix
+        env:
+          DAEMONS: ${{ inputs.daemons }}
+          BUILDS: ${{ inputs.builds }}
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          m=$(jq -nc --arg ds "$DAEMONS" --arg bs "$BUILDS" --argjson n "$SHARDS" '
+            [($ds | split(" ")[] | select(length > 0)) as $d
+             | ($bs | split(" ")[] | select(length > 0)) as $b
+             | range($n) as $s | {daemon: $d, build: $b, shard: $s}]')
+          echo "$m"
+          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+
+      - name: Install packages
+        run: scripts/libfuse-xfs.sh deps
+
+      - name: Build libfuse and xfstests
+        run: |
+          scripts/libfuse-xfs.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" \
+            "${{ inputs.xfstests_url }}" "${{ inputs.xfstests_ref }}"
+          tar -C /opt -c --zstd -f bundle.tar.zst lf xfstests
+          ls -l bundle.tar.zst
+          {
+            echo "libfuse: ${{ inputs.repo }}@${{ inputs.ref }} $(git -C /opt/lf/src log -1 --format='%h %s')"
+            echo
+            echo "xfstests: $(git -C /opt/xfstests log -1 --format='%h %cd %s' --date=short)"
+            echo
+            echo "runner kernel: $(uname -r)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: bundle.tar.zst
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: /opt/lf/*.log
+          if-no-files-found: ignore
+
+  test:
+    needs: build
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.matrix) }}
+    name: ${{ matrix.daemon }} ${{ matrix.build }} ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packages
+        run: scripts/libfuse-xfs.sh deps
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle
+
+      - name: Set up
+        run: |
+          sudo tar -C /opt -x --zstd -f bundle.tar.zst
+          rm bundle.tar.zst
+          scripts/libfuse-xfs.sh setup "${{ matrix.daemon }}" "${{ matrix.build }}" "${{ inputs.extra_opts }}"
+          scripts/libfuse-xfs.sh list "${{ inputs.groups }}" "${{ inputs.exclude_groups }}" \
+            "${{ matrix.shard }}" "${{ inputs.shards }}" > tests.all
+          printf '%s\n' ${{ inputs.exclude_tests }} > tests.exclude
+          grep -vxF -f tests.exclude tests.all > tests.txt || true
+          echo "$(wc -l < tests.txt) tests in this shard"
+
+      - name: Run xfstests
+        run: scripts/libfuse-xfs.sh run "$PWD/tests.txt" "${{ inputs.test_timeout }}" "${{ inputs.budget }}"
+
+      - name: Report
+        if: always()
+        run: |
+          label="${{ matrix.daemon }}/${{ matrix.build }}/${{ matrix.shard }}"
+          python3 scripts/libfuse-xfs-report.py shard /var/tmp/lfxfs /opt/xfstests tests.txt "$label" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p summary && cp /var/tmp/lfxfs/summary.json summary/
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: summary-${{ matrix.daemon }}-${{ matrix.build }}-${{ matrix.shard }}
+          path: summary/summary.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.daemon }}-${{ matrix.build }}-${{ matrix.shard }}
+          path: |
+            /var/tmp/lfxfs/
+            !/var/tmp/lfxfs/cores/core.*[0-9]
+          if-no-files-found: ignore
+
+  combine:
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: summary-*
+          path: summaries
+      - run: |
+          python3 scripts/libfuse-xfs-report.py combine summaries | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: combined
+          path: summaries/combined.json
