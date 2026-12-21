@@ -1,0 +1,75 @@
+name: sysstat pidstat scale A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      threads:
+        description: idle threads in one process
+        default: "10000 25000 50000 100000"
+      procs:
+        description: idle processes
+        default: "10000 25000 50000"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ubuntu sysstat for comparison
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q sysstat
+          dpkg -s sysstat | grep '^Version'
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && ./configure --disable-nls --disable-sensors --disable-pcp > ../$side-configure.log && make pidstat > ../$side-make.log)
+          done
+          gcc -O2 -pthread -o scripts/sysstat/spawn scripts/sysstat/spawn.c
+
+      - name: Raise task limits
+        run: |
+          sudo sysctl -w kernel.pid_max=4194304 kernel.threads-max=4000000 vm.max_map_count=4000000
+          uname -a
+          nproc
+          free -m
+          awk '{ print "tasks before:", $4 }' /proc/loadavg
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### pidstat with N idle threads in one process / N idle processes"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD)), system: $(dpkg-query -W -f '${Version}' sysstat)"
+            echo
+            echo "| mode | N | build | command | time (s) | exit | output lines |"
+            echo "|---|---|---|---|---|---|---|"
+            for n in ${{ inputs.threads }}; do
+              scripts/sysstat/pidstat-scale.sh threads $n system=/usr/bin/pidstat base=$PWD/base/pidstat head=$PWD/head/pidstat
+            done
+            for n in ${{ inputs.procs }}; do
+              scripts/sysstat/pidstat-scale.sh procs $n system=/usr/bin/pidstat base=$PWD/base/pidstat head=$PWD/head/pidstat
+            done
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            results.md
+            *-configure.log
+            *-make.log
