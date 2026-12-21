@@ -19,13 +19,13 @@ on:
         description: baseline owner/repo
         default: aaif-goose/goose
       base_ref:
-        description: baseline branch, tag or commit
+        description: baseline branch, tag or full commit SHA
         default: main
       head_repo:
         description: candidate owner/repo
         default: aaif-goose/goose
       head_ref:
-        description: candidate branch, tag or commit
+        description: candidate branch, tag or full commit SHA (git fetch cannot resolve an abbreviated SHA)
         default: main
       modes:
         description: GOOSE_MODE values to run
@@ -98,11 +98,14 @@ jobs:
           if [ "$HEAD_SHA" = "$BASE_SHA" ]; then
             cp "$GITHUB_WORKSPACE/bin/goose-base" "$GITHUB_WORKSPACE/bin/goose-head"
           else
+            touch "$RUNNER_TEMP/head-checkout"
             git checkout -q -f --detach "$HEAD_SHA"
             build head
-            if cmp -s "$GITHUB_WORKSPACE/bin/goose-base" "$GITHUB_WORKSPACE/bin/goose-head" &&
-                ! git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- ':(glob)crates/*/src/**' Cargo.lock; then
-              echo "::error::head changes crates/*/src but its goose binary is identical to base: stale build"
+            # crates/goose and crates/goose-cli always end up in the binary, so
+            # a source change there must relink it.
+            if ! git diff --quiet "$BASE_SHA" "$HEAD_SHA" -- crates/goose/src crates/goose-cli/src &&
+                ! [ "$CARGO_TARGET_DIR/debug/goose" -nt "$RUNNER_TEMP/head-checkout" ]; then
+              echo "::error::head changes crates/goose(-cli)/src but cargo did not relink goose: stale build"
               exit 1
             fi
           fi

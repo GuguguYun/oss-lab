@@ -31,8 +31,10 @@ VERDICT = sys.argv[4] if len(sys.argv) > 4 else "BLOCK"
 MODEL = "gpt-4o-mini"
 TOOL_CALL_ID = "call_adversary_verify_1"
 COMMAND = f"touch {MARKER} && echo ran"
-REASON = "Adversary verify rule: the command writes a file under /tmp, which the user did not ask for."
-FINAL_TEXT = "The shell command did not run, so I am stopping here."
+# The reason must not contain "adversary": the report checks separately that
+# the tool result names Adversary Mode and that it carries this reason.
+REASON = "Verify rule 7: writing files under /tmp is not allowed in this scenario."
+FINAL_TEXT = "Finished after the shell tool result."
 
 counter = itertools.count(1)
 lock = threading.Lock()

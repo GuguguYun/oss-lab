@@ -36,6 +36,11 @@ for _ in $(seq 50); do
     curl -fsS "http://127.0.0.1:$port/v1/models" > /dev/null 2>&1 && break
     sleep 0.2
 done
+if ! curl -fsS "http://127.0.0.1:$port/v1/models" > /dev/null 2>&1; then
+    echo "fake provider did not start on port $port:" >&2
+    cat "$out/fake-server.log" >&2
+    exit 1
+fi
 
 cat > "$root/config/adversary.md" <<'EOF'
 tools: shell
