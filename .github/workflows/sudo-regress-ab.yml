@@ -1,0 +1,82 @@
+name: sudo regress A/B
+
+# Build base and head sudo on the same runner (normal and ASan + UBSan),
+# run regress scripts from the head tree against both builds and, when
+# asked, time a large cvtsudoers merge (scripts/sudo-regress-ab.sh).
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sudo-project/sudo@main
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        required: true
+      tests:
+        description: "regress scripts in the head tree, space separated"
+        required: true
+      bench:
+        description: time a large cvtsudoers merge
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    name: A/B (${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [normal, sanitizer]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Split inputs
+        id: in
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          echo "base_repo=${BASE%@*}" >> "$GITHUB_OUTPUT"; echo "base_ref=${BASE#*@}" >> "$GITHUB_OUTPUT"
+          echo "head_repo=${HEAD%@*}" >> "$GITHUB_OUTPUT"; echo "head_ref=${HEAD#*@}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.in.outputs.base_repo }}
+          ref: ${{ steps.in.outputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.in.outputs.head_repo }}
+          ref: ${{ steps.in.outputs.head_ref }}
+          path: head
+      - name: Show commits
+        run: |
+          for v in base head; do echo "$v: $(git -C $v log -1 --format='%H')"; done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libpam0g-dev >/dev/null
+          flags=
+          [ "${{ matrix.variant }}" = sanitizer ] && flags=--enable-sanitizer
+          for v in base head; do
+            (cd $v && ./configure $flags > configure.log 2>&1 && make -j"$(nproc)" > make.log 2>&1) || { tail -50 $v/make.log; exit 1; }
+          done
+      - name: Run
+        env:
+          TESTS: ${{ inputs.tests }}
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          echo "## ${{ matrix.variant }}" >> "$GITHUB_STEP_SUMMARY"
+          scripts/sudo-regress-ab.sh "$PWD/base" "$PWD/head" "$PWD/out" "$TESTS" "${{ inputs.bench }}"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: out-${{ matrix.variant }}
+          path: out
