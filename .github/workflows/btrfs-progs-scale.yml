@@ -1,0 +1,118 @@
+name: btrfs-progs at scale A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: kdave/btrfs-progs@devel
+      head:
+        description: "candidate <owner/repo>@<ref> (skipped when equal to base)"
+        default: kdave/btrfs-progs@devel
+      plan:
+        description: "<test>:<sizes>;... (tests of scripts/btrfs-scale.sh)"
+        default: "files:50000 100000 200000 400000;flat:50000 100000 200000 400000;hardlinks:50000 100000 200000 400000;manylinks:5000 10000 20000 40000;deep:500 1000 2000 4000;xattrs:50000 100000 200000 400000;compress:25000 50000 100000 200000;inode-flags-dirs:50000 100000 200000 400000;inode-flags-files:10000 20000 40000 80000;subvols-mkfs:2500 5000 10000 20000;subvols:5000 10000 20000 40000;snapshots:2500 5000 10000 20000;qgroups:2500 5000 10000 20000;send-multi:500 1000 2000 4000;send-files:50000 100000 200000 400000;convert:50000 100000 200000 400000"
+      ubuntu:
+        description: also time the btrfs-progs that ships with the runner's Ubuntu
+        type: boolean
+        default: true
+      limit:
+        description: seconds per command before it is killed (bigger sizes of that step are skipped)
+        default: "900"
+      runner:
+        description: runner image
+        default: ubuntu-24.04
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {test: .[0], sizes: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake pkg-config gcc liblzo2-dev libzstd-dev \
+            libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev time btrfs-progs
+
+      - name: Build baseline and candidate
+        run: |
+          sides=base
+          [ "${{ inputs.head }}" != "${{ inputs.base }}" ] && sides="base head"
+          for side in $sides; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && ./autogen.sh && ./configure --disable-documentation --disable-python) > $side-configure.log 2>&1 ||
+              { tail -50 $side-configure.log; exit 1; }
+            make -C $side -j "$(nproc)" btrfs mkfs.btrfs btrfs-convert > $side-make.log 2>&1 ||
+              { tail -50 $side-make.log; exit 1; }
+            $side/btrfs --version
+          done
+          mkdir ubuntu-bin
+          for t in btrfs mkfs.btrfs btrfs-convert; do ln -s "$(command -v $t)" ubuntu-bin/$t; done
+          ubuntu-bin/btrfs --version
+          echo "SIDES=$sides" >> "$GITHUB_ENV"
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          df -h / /mnt
+          sudo modprobe btrfs
+          sudo mkdir -p /mnt/w
+          sudo mount -t tmpfs -o size=13g tmpfs /mnt/w
+
+      - name: Benchmark
+        env:
+          TEST: ${{ matrix.test }}
+          SIZES: ${{ matrix.sizes }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          args=()
+          for side in $SIDES; do args+=("$side=$PWD/$side"); done
+          ${{ inputs.ubuntu }} && args+=("ubuntu=$PWD/ubuntu-bin")
+          mkdir logs
+          {
+            echo "### $TEST"
+            echo
+            for side in $SIDES; do echo "- $side: $(git -C $side log -1 --format='%h %s')"; done
+            echo "- ubuntu: $(ubuntu-bin/btrfs --version | head -1)"
+            echo
+            echo "| test | step | n | side | seconds | max RSS MB | exit | note |"
+            echo "|---|---|---|---|---|---|---|---|"
+            sudo -E W=/mnt/w LOGDIR="$PWD/logs" LIMIT="$LIMIT" bash scripts/btrfs-scale.sh "$TEST" "$SIZES" "${args[@]}"
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.test }}
+          path: |
+            results.md
+            logs/
+          if-no-files-found: ignore

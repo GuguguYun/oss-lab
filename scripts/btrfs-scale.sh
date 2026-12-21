@@ -1,0 +1,235 @@
+#!/bin/bash
+# btrfs-progs at scale: time each command on generated data, one table row per run.
+# Run as root (mounts loop images).
+#
+# usage: btrfs-scale.sh <test> "<sizes>" <side>=<bin dir> ...
+#   the first side also builds the shared data (images made by kernel tests,
+#   ext4 images for convert); every side runs the timed commands itself.
+#
+# env: W (scratch dir, tmpfs), LOGDIR (stderr of runs that complained),
+#      LIMIT (seconds per command; a side that hits it skips bigger sizes of that step)
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+test=$1; sizes=$2; shift 2
+sides=(); declare -A bin
+for s in "$@"; do sides+=("${s%%=*}"); bin[${s%%=*}]=${s#*=}; done
+first=${sides[0]}
+W=${W:-/mnt/w}
+LOGDIR=${LOGDIR:-$PWD/logs}
+LIMIT=${LIMIT:-900}
+mkdir -p "$LOGDIR" "$W/mnt" "$W/dst"
+declare -A skip
+ulimit -s 1000000
+
+row() { printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$test" "$@"; }
+
+# t <step> <side> <n> <cmd...>: time one command, print a row; stdout goes to $T_OUT
+t() {
+	local step=$1 side=$2 n=$3; shift 3
+	local out=${T_OUT:-/dev/null}
+	if [ -n "${skip[$step/$side]:-}" ]; then
+		row "$step" "$n" "$side" - - - "skipped: hit ${LIMIT}s at a smaller size"
+		return 99
+	fi
+	/usr/bin/time -f '%e %M' -o "$W/time" timeout -k 10 "$LIMIT" "$@" > "$out" 2> "$W/stderr"
+	local rc=$? secs rss note=""
+	read -r secs rss < <(tail -n 1 "$W/time")
+	rss=${rss:-0}
+	case $rc in 124|137) skip[$step/$side]=1; note="timeout" ;; esac
+	if [ $rc != 0 ] || grep -q -i -E 'error|warning|abort|assert|segmentation|bug|leak|mismatch|corrupt' "$W/stderr"; then
+		head -c 65536 "$W/stderr" > "$LOGDIR/$test-$step-$side-$n.err"
+		note="$note $(grep -i -m1 -E 'error|warning|abort|assert|segmentation|bug|leak|mismatch|corrupt' "$W/stderr" ||
+			grep -m1 . "$W/stderr")"
+		note=$(printf '%s' "$note" | tr '|\n' '/ ' | cut -c1-160)
+	fi
+	row "$step" "$n" "$side" "$secs" "$((rss / 1024))" "$rc" "$note"
+	return $rc
+}
+
+note() { row "$1" "$2" "$3" - - - "$4"; }
+
+newimg() { rm -f "$1"; truncate -s "${IMGSIZE:-24G}" "$1"; }
+
+# read-only commands on an unmounted image, then on the mounted image
+image_steps() {
+	local n=$1 side=$2 img=$3 b=${bin[$2]}
+	t check "$side" "$n" "$b/btrfs" check --readonly "$img"
+	t check-lowmem "$side" "$n" "$b/btrfs" check --readonly --mode=lowmem "$img"
+	t dump-tree "$side" "$n" "$b/btrfs" inspect-internal dump-tree "$img"
+	rm -rf "$W/restore"; mkdir "$W/restore"
+	if t restore "$side" "$n" "$b/btrfs" restore -x -S "$img" "$W/restore" && [ -z "${LIST:-}" ]; then
+		local want got
+		want=$(find "$W/src" | wc -l); got=$(find "$W/restore" | wc -l)
+		[ "$want" = "$got" ] || note restore-count "$n" "$side" "MISMATCH: restored $got paths, source has $want"
+	fi
+	rm -rf "$W/restore"
+	mount -o loop,ro "$img" "$W/mnt"
+	t du "$side" "$n" "$b/btrfs" filesystem du -s "$W/mnt"
+	if [ -n "${LIST:-}" ]; then
+		T_OUT=$W/list t subvol-list "$side" "$n" "$b/btrfs" subvolume list "$W/mnt"
+		[ -s "$W/list" ] && note subvol-list-lines "$n" "$side" "$(wc -l < "$W/list") lines"
+	fi
+	umount "$W/mnt"
+}
+
+# mkfs --rootdir with extra mkfs args, then the read-only commands
+rootdir_test() {
+	local n=$1; shift
+	for side in "${sides[@]}"; do
+		local img=$W/img-$side
+		newimg "$img"
+		if ! t mkfs "$side" "$n" "${bin[$side]}/mkfs.btrfs" -f "$@" --rootdir "$W/src" "$img"; then
+			rm -f "$img"
+			[ "$side" = "$first" ] && return
+			img=$W/img-$first
+			note mkfs "$n" "$side" "read-only steps below use the $first image"
+		fi
+		image_steps "$n" "$side" "$img"
+		[ "$side" = "$first" ] || rm -f "$W/img-$side"
+	done
+	rm -f "$W/img-$first"
+}
+
+gen() { rm -rf "$W/src"; python3 "$here/btrfs-gen.py" "$1" "$2" "$W/src"; }
+
+# empty filesystem mounted rw on $W/mnt, made by the first side
+mount_empty() {
+	newimg "$W/img"
+	"${bin[$first]}/mkfs.btrfs" -f "$@" "$W/img" > /dev/null
+	mount -o loop "$W/img" "$W/mnt"
+}
+
+kernel_listing() {
+	local n=$1 extra=$2
+	for side in "${sides[@]}"; do
+		local b=${bin[$side]}
+		T_OUT=$W/list t subvol-list "$side" "$n" "$b/btrfs" subvolume list "$W/mnt"
+		note subvol-list-lines "$n" "$side" "$(wc -l < "$W/list") lines"
+		t subvol-list-o "$side" "$n" "$b/btrfs" subvolume list -o "$W/mnt"
+		t subvol-list-s "$side" "$n" "$b/btrfs" subvolume list -s "$W/mnt"
+		t subvol-show "$side" "$n" "$b/btrfs" subvolume show "$extra"
+		t fi-du "$side" "$n" "$b/btrfs" filesystem du -s "$W/mnt"
+	done
+}
+
+offline_checks() {
+	local n=$1
+	for side in "${sides[@]}"; do
+		t check "$side" "$n" "${bin[$side]}/btrfs" check --readonly "$W/img"
+		t check-lowmem "$side" "$n" "${bin[$side]}/btrfs" check --readonly --mode=lowmem "$W/img"
+	done
+}
+
+for n in $sizes; do
+	case $test in
+	files|flat|hardlinks|manylinks|deep|xattrs)
+		gen "$test" "$n"; rootdir_test "$n" ;;
+	compress)
+		gen data "$n"; rootdir_test "$n" --compress zstd:15 ;;
+	inode-flags-dirs)
+		# every 1000-file directory gets its own --inode-flags option
+		gen files "$n"
+		args=(); for ((i = 0; i * 1000 < n; i++)); do args+=(--inode-flags "nodatacow:$(printf 'd%05d' $i)"); done
+		note inode-flags "$n" all "${#args[@]} options / 2"
+		rootdir_test "$n" "${args[@]}" ;;
+	inode-flags-files)
+		# every 10th file gets its own --inode-flags option
+		gen files "$n"
+		args=(); for ((i = 0; i < n; i += 10)); do args+=(--inode-flags "nodatasum:$(printf 'd%05d/f%07d' $((i / 1000)) $i)"); done
+		note inode-flags "$n" all "${#args[@]} options / 2"
+		rootdir_test "$n" "${args[@]}" ;;
+	subvols-mkfs)
+		# mkfs --subvol for each of n directories, then list them
+		gen subvols "$n"
+		args=(); for ((i = 0; i < n; i++)); do args+=(--subvol "$(printf 's/%06d' $i)"); done
+		LIST=1 rootdir_test "$n" "${args[@]}" ;;
+	subvols)
+		mount_empty
+		t create-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" create "$W/mnt" "$n"
+		kernel_listing "$n" "$W/mnt/v$(printf '%06d' $((n - 1)))"
+		umount "$W/mnt"; offline_checks "$n" ;;
+	snapshots)
+		mount_empty
+		"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+		python3 "$here/btrfs-gen.py" files 100 "$W/mnt/src"
+		mkdir "$W/mnt/snaps"
+		t snapshot-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" snapmany "$W/mnt/src" "$W/mnt/snaps" "$n"
+		kernel_listing "$n" "$W/mnt/src"
+		umount "$W/mnt"; offline_checks "$n" ;;
+	qgroups)
+		mount_empty
+		"${bin[$first]}/btrfs" quota enable "$W/mnt"
+		t create-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" create "$W/mnt" "$n"
+		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		# one level of parents: 1/k holds every 100th subvolume
+		parents=$((n / 100))
+		for ((k = 0; k < parents; k++)); do "${bin[$first]}/btrfs" qgroup create "1/$k" "$W/mnt"; done
+		"${bin[$first]}/btrfs" subvolume list "$W/mnt" | awk '{print $2}' > "$W/ids"
+		t qgroup-assign-all "$first" "$n" sh -c "i=0; while read id; do '${bin[$first]}/btrfs' qgroup assign --no-rescan 0/\$id 1/\$((i % $parents)) '$W/mnt'; i=\$((i+1)); done < '$W/ids'"
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			T_OUT=$W/list t qgroup-show "$side" "$n" "$b/btrfs" qgroup show "$W/mnt"
+			note qgroup-show-lines "$n" "$side" "$(wc -l < "$W/list") lines"
+			t qgroup-show-pcre "$side" "$n" "$b/btrfs" qgroup show -pcre "$W/mnt"
+			t qgroup-show-sort "$side" "$n" "$b/btrfs" qgroup show --sort=-excl,qgroupid "$W/mnt"
+			t qgroup-show-json "$side" "$n" "$b/btrfs" --format json qgroup show "$W/mnt"
+		done
+		umount "$W/mnt"; offline_checks "$n" ;;
+	send-multi)
+		# one "btrfs send -c" of n read-only snapshots, then receive the stream
+		mount_empty
+		"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+		python3 "$here/btrfs-gen.py" files 100 "$W/mnt/src"
+		mkdir "$W/mnt/snaps"
+		t snapshot-kernel "$first" "$n" python3 "$here/btrfs-subvols.py" snapchain "$W/mnt/src" "$W/mnt/snaps" "$n"
+		snaps=(); for ((i = 1; i < n; i++)); do snaps+=("$W/mnt/snaps/$(printf 'snap%06d' $i)"); done
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			"$b/btrfs" -q send -f "$W/stream0" "$W/mnt/snaps/snap000000"
+			t send-c "$side" "$n" "$b/btrfs" -q send -c "$W/mnt/snaps/snap000000" -f "$W/stream" "${snaps[@]}"
+			note stream-size "$n" "$side" "$(stat -c %s "$W/stream") bytes"
+			newimg "$W/dimg"; "${bin[$first]}/mkfs.btrfs" -f "$W/dimg" > /dev/null
+			mount -o loop "$W/dimg" "$W/dst"
+			"$b/btrfs" -q receive -f "$W/stream0" "$W/dst"
+			t receive "$side" "$n" "$b/btrfs" -q receive -f "$W/stream" "$W/dst"
+			note received "$n" "$side" "$("$b/btrfs" subvolume list "$W/dst" | wc -l) subvolumes"
+			umount "$W/dst"; rm -f "$W/dimg" "$W/stream" "$W/stream0"
+		done
+		# the same snapshots sent one by one with -p, for comparison
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			t send-p-loop "$side" "$n" sh -c "'$b/btrfs' -q send -f '$W/stream' '${snaps[0]}' && for i in \$(seq 1 $((n - 1))); do '$b/btrfs' -q send -p '$W/mnt/snaps/snap'\$(printf %06d \$((i - 1))) -f /dev/stdout '$W/mnt/snaps/snap'\$(printf %06d \$i) >> '$W/stream' || exit 1; done"
+			rm -f "$W/stream"
+		done
+		umount "$W/mnt"; offline_checks "$n" ;;
+	send-files)
+		# full send of one snapshot with n files, then receive it
+		mount_empty
+		"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+		python3 "$here/btrfs-gen.py" files "$n" "$W/mnt/src"
+		"${bin[$first]}/btrfs" -q subvolume snapshot -r "$W/mnt/src" "$W/mnt/snap"
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			t send "$side" "$n" "$b/btrfs" -q send -f "$W/stream" "$W/mnt/snap"
+			newimg "$W/dimg"; "${bin[$first]}/mkfs.btrfs" -f "$W/dimg" > /dev/null
+			mount -o loop "$W/dimg" "$W/dst"
+			t receive "$side" "$n" "$b/btrfs" -q receive -f "$W/stream" "$W/dst"
+			umount "$W/dst"; rm -f "$W/dimg" "$W/stream"
+		done
+		umount "$W/mnt"; offline_checks "$n" ;;
+	convert)
+		gen files "$n"
+		rm -f "$W/ext4.img"; truncate -s 8G "$W/ext4.img"
+		mkfs.ext4 -q -F -d "$W/src" "$W/ext4.img"
+		for side in "${sides[@]}"; do
+			cp --sparse=always "$W/ext4.img" "$W/img"
+			t convert "$side" "$n" "${bin[$side]}/btrfs-convert" "$W/img"
+			t check "$side" "$n" "${bin[$side]}/btrfs" check --readonly "$W/img"
+			rm -f "$W/img"
+		done
+		rm -f "$W/ext4.img" ;;
+	*)
+		echo "unknown test $test" >&2; exit 2 ;;
+	esac
+done
+rm -rf "$W/src"
