@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Open COUNT file descriptors (half /dev/null, half pipe ends) and sleep."""
+"""Open COUNT file descriptors (one /dev/null, the rest pipe ends) and sleep."""
 import os
 import resource
 import sys
