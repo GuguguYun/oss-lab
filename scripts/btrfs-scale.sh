@@ -312,6 +312,67 @@ for n in $sizes; do
 			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
 			[ $test = qgroup-check ] && t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
 		done ;;
+	qgroup-verify)
+		# n read-only snapshots of src (${QFILES:-100000} files of 4 KiB), added between sizes,
+		# in 1/0 and 1/1 by parity, both in 2/0; after each round of snapshots src is changed
+		# (files overwritten, deleted, added), a writable snapshot of the newest one changed too
+		# and some src files cloned into refl, so shared tree blocks are COWed (full backrefs)
+		# and data extents are shared across subvolumes. Every side prints check --qgroup-report;
+		# the qgroup numbers must be the same on every side.
+		if [ -z "${made:-}" ]; then
+			mount_empty
+			"${bin[$first]}/btrfs" quota enable "$W/mnt"
+			"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/src"
+			"${bin[$first]}/btrfs" -q subvolume create "$W/mnt/refl"
+			python3 "$here/btrfs-gen.py" 4k "${QFILES:-100000}" "$W/mnt/src"
+			mkdir "$W/mnt/snaps" "$W/mnt/rw"
+			for g in 1/0 1/1 2/0; do "${bin[$first]}/btrfs" qgroup create "$g" "$W/mnt"; done
+			for g in 1/0 1/1; do "${bin[$first]}/btrfs" qgroup assign --no-rescan "$g" 2/0 "$W/mnt"; done
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$W/mnt/src")" 1/0 "$W/mnt"
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$W/mnt/refl")" 1/1 "$W/mnt"
+			made=0; round=0
+		else
+			mount -o loop "$W/img" "$W/mnt"
+		fi
+		python3 "$here/btrfs-subvols.py" snapmany "$W/mnt/src" "$W/mnt/snaps" "$n" "$made"
+		"${bin[$first]}/btrfs" subvolume list "$W/mnt" |
+			awk -v made="$made" '$NF ~ /^snaps\/snap/ && substr($NF, 11) + 0 >= made { print $2, substr($NF, 11) % 2 }' |
+			while read -r id g; do "${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$id" "1/$g" "$W/mnt"; done 2>&1 |
+			grep -v 'rescan needed' >&2
+		made=$n
+		python3 "$here/btrfs-subvols.py" churn "$W/mnt/src" "$round" 50 70 300 "$W/mnt/refl/c$round" 50
+		if [ "$n" -gt 0 ]; then
+			rw=$W/mnt/rw/r$(printf '%04d' $round)
+			"${bin[$first]}/btrfs" -q subvolume snapshot "$W/mnt/snaps/snap$(printf '%06d' $((n - 1)))" "$rw"
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$("${bin[$first]}/btrfs" inspect-internal rootid "$rw")" 2/0 "$W/mnt" 2>&1 |
+				grep -v 'rescan needed' >&2
+			python3 "$here/btrfs-subvols.py" churn "$rw" $((round + 100)) 500 700 30
+		fi
+		round=$((round + 1))
+		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		sync; umount "$W/mnt"
+		for side in "${sides[@]}"; do
+			b=${bin[$side]}
+			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
+			t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
+			rm -f "$W/qreport-$side"
+			T_OUT=$W/qreport-$side t qgroup-report "$side" "$n" "$b/btrfs" check --readonly --qgroup-report "$W/img"
+			touch "$W/qreport-$side"
+			cp "$W/qreport-$side" "$LOGDIR/$test-report-$side-$n.txt"
+			# the numbers only: the two header lines name the image path and the UUID
+			grep -E '^(Counts for qgroup id|our:|disk:|diff:)' "$W/qreport-$side" | tr -s '\t' ' ' > "$W/qnums-$side"
+			q=$(grep -c '^Counts for qgroup id' "$W/qnums-$side")
+			l=$(wc -l < "$W/qnums-$side")
+			note qgroup-report-diff "$n" "$side" "$(grep -c 'are different' "$W/qnums-$side") of $q qgroups are different (ours vs disk)"
+			if [ "$side" = "$first" ]; then
+				note qgroup-report-same "$n" "$side" "$q qgroups, $l lines (reference)"
+			elif cmp -s "$W/qnums-$first" "$W/qnums-$side"; then
+				note qgroup-report-same "$n" "$side" "$q qgroups, $l lines identical to $first"
+			else
+				note qgroup-report-same "$n" "$side" "MISMATCH with $first ($q qgroups, $l lines): $(diff -U0 "$W/qnums-$first" "$W/qnums-$side" | sed -n '3,5p' | tr '\n|' ' /' | cut -c1-200)"
+			fi
+		done
+		for side in "${sides[@]}"; do rm -f "$W/qreport-$side" "$W/qnums-$side"; done ;;
 	restore-frag)
 		# one preallocated extent, 4 KiB written every 8 KiB: n file extent items into the same disk extent
 		mount_empty

@@ -22,6 +22,9 @@ on:
       runner:
         description: runner image
         default: ubuntu-24.04
+      qfiles:
+        description: "files in the source subvolume of qgroup-check, snap-flat, qgroup-verify (empty: 100000)"
+        default: ""
 
 jobs:
   prep:
@@ -91,6 +94,7 @@ jobs:
           TEST: ${{ matrix.test }}
           SIZES: ${{ matrix.sizes }}
           LIMIT: ${{ inputs.limit }}
+          QFILES: ${{ inputs.qfiles }}
         run: |
           args=()
           for side in $SIDES; do args+=("$side=$PWD/$side"); done
@@ -104,7 +108,7 @@ jobs:
             echo
             echo "| test | step | n | side | seconds | max RSS MB | exit | note |"
             echo "|---|---|---|---|---|---|---|---|"
-            sudo -E W=/mnt/w LOGDIR="$PWD/logs" LIMIT="$LIMIT" bash scripts/btrfs-scale.sh "$TEST" "$SIZES" "${args[@]}"
+            sudo -E W=/mnt/w LOGDIR="$PWD/logs" LIMIT="$LIMIT" QFILES="$QFILES" bash scripts/btrfs-scale.sh "$TEST" "$SIZES" "${args[@]}"
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
