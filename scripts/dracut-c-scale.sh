@@ -425,6 +425,10 @@ runpath() {
                         b=${kv%%=*} d=${kv#*=}
                         run "rp$i" 1 "$b" - "$d/dracut-install" -n -l "$p/bin/m$i"
                         grep -q "$p/b/libfoo.so.1" "$W/log/$TEST-rp$i-1-$b.out" || note "runpath m$i $b: libfoo.so.1 not in the output: $(grep -m1 -i error "$W/log/$TEST-rp$i-1-$b.err")"
+                        # glibc fills freed blocks with 0xa5 when tcache is off
+                        case $b in asan*) continue ;; esac
+                        run "rp$i-perturb" 1 "$b" - env GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.perturb=165 "$d/dracut-install" -n -l "$p/bin/m$i"
+                        grep -q "$p/b/libfoo.so.1" "$W/log/$TEST-rp$i-perturb-1-$b.out" || note "runpath m$i perturb $b: libfoo.so.1 not in the output: $(grep -m1 -iE 'error|malloc|free' "$W/log/$TEST-rp$i-perturb-1-$b.err")"
                 done
         done << 'EOF2'
 $ORIGIN/../b
