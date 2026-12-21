@@ -1,0 +1,174 @@
+name: sudo CI
+
+# A copy of sudo's .github/workflows (main.yml = CIFuzz for the oss-fuzz
+# "sudoers" project, codeql-analysis.yml = CodeQL c-cpp + python) plus
+# configure / make / make check builds with gcc, clang, the sanitizers
+# (--enable-sanitizer = ASan + UBSan) and libFuzzer (make check also runs
+# the fuzz targets over their corpora), run on demand for any repo@ref.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: sudo-project/sudo
+      ref:
+        description: branch, tag or commit
+        default: main
+      fuzz_seconds:
+        description: CIFuzz fuzz-seconds (upstream uses 600)
+        default: "600"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: make check (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            flags: --enable-warnings --with-ldap --enable-openssl --enable-python --enable-zlib=system
+          - name: clang
+            cc: clang
+            flags: --enable-warnings --enable-openssl
+          - name: gcc-sanitizer
+            cc: gcc
+            flags: --enable-sanitizer --enable-openssl
+          - name: clang-fuzzer-sanitizer
+            cc: clang
+            flags: --enable-fuzzer --enable-sanitizer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Show commit
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpam0g-dev libssl-dev zlib1g-dev libldap-dev libsasl2-dev python3-dev clang mandoc >/dev/null
+      - name: configure
+        env:
+          CC: ${{ matrix.cc }}
+        run: ./configure ${{ matrix.flags }} > configure.log 2>&1 || { tail -50 configure.log; exit 1; }
+      - name: make
+        run: |
+          make -j"$(nproc)" > make.log 2>&1 || { tail -80 make.log; exit 1; }
+          w=$(grep -c 'warning:' make.log || true)
+          echo "compiler warnings (${{ matrix.name }}): $w" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep 'warning:' make.log | sort -u | head -50 || true
+      - name: make check
+        env:
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          set -o pipefail
+          make check 2>&1 | tee check.log
+      - name: Summarize
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.name }}"
+            echo '```'
+            grep -E '^[a-z_0-9]+: [0-9]+ tests? run|[0-9]+ (errors|failures)|FAIL|ERROR: (Address|Leak|Undefined)Sanitizer|runtime error:' check.log | head -100 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: logs-${{ matrix.name }}
+          path: |
+            configure.log
+            make.log
+            check.log
+            config.log
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: c-cpp
+            build-mode: autobuild
+          - language: python
+            build-mode: none
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Show commit
+        run: git log -1 --format='%H %s'
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+          upload: never
+          output: sarif-results
+      - name: Summarize alerts
+        run: |
+          {
+            echo "### CodeQL ${{ matrix.language }} alerts for ${{ inputs.repo }}@${{ inputs.ref }} ($(git rev-parse --short HEAD))"
+            echo
+            echo "| file:line | rule |"
+            echo "|---|---|"
+            jq -r '.runs[].results[] | "| \(.locations[0].physicalLocation.artifactLocation.uri):\(.locations[0].physicalLocation.region.startLine) | \(.ruleId) |"' sarif-results/*.sarif | sort
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: codeql-sarif-${{ matrix.language }}
+          path: sarif-results
+
+  cifuzz:
+    name: CIFuzz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: sudo
+      - name: Show commit
+        run: git -C sudo log -1 --format='%H %s'
+      - name: Build Fuzzers
+        id: build
+        uses: google/oss-fuzz/infra/cifuzz/actions/build_fuzzers@master
+        with:
+          oss-fuzz-project-name: 'sudoers'
+          language: c
+          project-src-path: ${{ github.workspace }}/sudo
+          keep-unaffected-fuzz-targets: true
+      - name: Run Fuzzers
+        uses: google/oss-fuzz/infra/cifuzz/actions/run_fuzzers@master
+        with:
+          oss-fuzz-project-name: 'sudoers'
+          language: c
+          fuzz-seconds: ${{ inputs.fuzz_seconds }}
+          output-sarif: true
+      - name: Upload Crash
+        uses: actions/upload-artifact@v6
+        if: failure() && steps.build.outcome == 'success'
+        with:
+          name: artifacts
+          path: ./out/artifacts
