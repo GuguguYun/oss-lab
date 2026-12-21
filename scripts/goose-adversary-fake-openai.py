@@ -2,10 +2,11 @@
 """Offline OpenAI-compatible chat completions server for the goose Adversary
 Mode scenario (aaif-goose/goose#13271, #14364). Standard library only.
 
-Usage: goose-adversary-fake-openai.py PORT OUTDIR MARKER
+Usage: goose-adversary-fake-openai.py PORT OUTDIR MARKER [VERDICT]
 
 Replies by request kind:
-  adversary  (system prompt of the Adversary reviewer) -> "BLOCK\n<REASON>"
+  adversary  (system prompt of the Adversary reviewer) -> "<VERDICT>\n<REASON>",
+             VERDICT is BLOCK unless given (ALLOW for the control runs)
   agent-1    (main agent, no tool result yet)          -> a shell tool call
              that would create MARKER
   agent-2    (main agent, carries a tool result)       -> plain text, ends the run
@@ -25,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1])
 OUTDIR = sys.argv[2]
 MARKER = sys.argv[3]
+VERDICT = sys.argv[4] if len(sys.argv) > 4 else "BLOCK"
 
 MODEL = "gpt-4o-mini"
 TOOL_CALL_ID = "call_adversary_verify_1"
@@ -85,7 +87,7 @@ def reply_for(kind):
             "tool_calls",
         )
     if kind == "adversary":
-        return {"role": "assistant", "content": "BLOCK\n" + REASON}, "stop"
+        return {"role": "assistant", "content": VERDICT + "\n" + REASON}, "stop"
     if kind == "agent-2":
         return {"role": "assistant", "content": FINAL_TEXT}, "stop"
     return {"role": "assistant", "content": "Adversary verify"}, "stop"

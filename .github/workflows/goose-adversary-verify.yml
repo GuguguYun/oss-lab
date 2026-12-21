@@ -7,9 +7,10 @@ name: goose Adversary BLOCK verify
 # Builds the goose CLI of base and head on one runner and runs the same
 # offline scenario in each GOOSE_MODE: a fake OpenAI-compatible provider makes
 # the main agent ask for a shell call and the Adversary reviewer answer BLOCK
-# (scripts/goose-adversary-*). The job summary compares base and head; the
-# provider request bodies, CLI output, session exports and goose logs are
-# uploaded as an artifact.
+# (scripts/goose-adversary-*). Control runs with the reviewer answering ALLOW
+# show that the "ran" and "approval requested" checks do fire. The job summary
+# compares base and head; the provider request bodies, CLI output, session
+# exports and goose logs are uploaded as an artifact.
 
 on:
   workflow_dispatch:
@@ -29,6 +30,10 @@ on:
       modes:
         description: GOOSE_MODE values to run
         default: auto approve
+      controls:
+        description: also run the base build with the reviewer answering ALLOW (auto must run the command, approve must ask for approval)
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -107,6 +112,17 @@ jobs:
               echo "exit $(cat results/$side/$mode/exit-code), marker $(cat results/$side/$mode/marker-exists)"
               echo "::endgroup::"
             done
+          done
+
+      - name: Run controls (reviewer answers ALLOW)
+        if: inputs.controls
+        run: |
+          for mode in auto approve; do
+            echo "::group::control / $mode"
+            scripts/goose-adversary-scenario.sh control "$PWD/bin/goose-base" $mode results/control/$mode ALLOW
+            cat results/control/$mode/fake-server.log
+            echo "exit $(cat results/control/$mode/exit-code), marker $(cat results/control/$mode/marker-exists)"
+            echo "::endgroup::"
           done
 
       - name: Report

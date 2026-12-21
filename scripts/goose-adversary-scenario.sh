@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # One goose Adversary Mode BLOCK scenario against the offline fake provider.
 #
-# usage: goose-adversary-scenario.sh <label> <goose binary> <goose mode> <outdir>
+# usage: goose-adversary-scenario.sh <label> <goose binary> <goose mode> <outdir> [verdict]
 #
 # The fake provider makes the main agent ask for a shell call that would create
-# a marker file, and makes the Adversary reviewer answer BLOCK. Everything that
-# is checked afterwards lands in <outdir>: provider request bodies, CLI
-# stdout/stderr and exit code, the exported session, goose logs, and whether
-# the marker file exists.
+# a marker file, and makes the Adversary reviewer answer <verdict> (BLOCK by
+# default; ALLOW for the control runs that show the checks can fail).
+# Everything that is checked afterwards lands in <outdir>: provider request
+# bodies, CLI stdout/stderr and exit code, the exported session, goose logs,
+# and whether the marker file exists.
 
 set -u
 
@@ -15,6 +16,7 @@ label=$1
 goose=$2
 mode=$3
 out=$4
+verdict=${5:-BLOCK}
 
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
@@ -27,7 +29,7 @@ rm -f "$marker"
 echo "$marker" > "$out/marker-path"
 
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python3 "$here/goose-adversary-fake-openai.py" "$port" "$out/requests" "$marker" \
+python3 "$here/goose-adversary-fake-openai.py" "$port" "$out/requests" "$marker" "$verdict" \
     > "$out/fake-server.log" 2>&1 &
 server=$!
 for _ in $(seq 50); do
