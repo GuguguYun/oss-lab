@@ -1,0 +1,123 @@
+name: rmcp streamable HTTP server scale A/B
+
+# Builds the rmcp test harness scripts/rmcp-stress/stress_streamable_http_server.rs
+# against two refs of modelcontextprotocol/rust-sdk (or a fork) and runs the
+# same scenario on both in one job, so the numbers are from the same machine.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: modelcontextprotocol/rust-sdk@main
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: modelcontextprotocol/rust-sdk@main
+      tests:
+        description: "space-separated test names of the harness"
+        default: "single_session_throughput completed_cache_memory session_lifecycle_leak latency_vs_session_count big_messages"
+      env:
+        description: "extra env for the harness, space-separated K=V (e.g. STRESS_S1_TOTAL=20000)"
+        default: ""
+      head_only:
+        description: skip the baseline run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          echo "matrix=$(printf '%s\n' $TESTS | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Build baseline and candidate
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          HEAD_ONLY: ${{ inputs.head_only }}
+        run: |
+          sides="base head"
+          [ "$HEAD_ONLY" = true ] && sides="head"
+          for side in $sides; do
+            if [ $side = base ]; then spec="$BASE"; else spec="$HEAD"; fi
+            git init -q $side
+            git -C $side fetch -q --depth 1 "https://github.com/${spec%@*}.git" "${spec#*@}"
+            git -C $side checkout -q FETCH_HEAD
+            git -C $side log -1 --format="$side: %H %s"
+            echo "- $side: \`$spec\` @ \`$(git -C $side rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+            cp scripts/rmcp-stress/stress_streamable_http_server.rs $side/crates/rmcp/tests/
+            printf '\n[[test]]\nname = "stress_streamable_http_server"\nrequired-features = ["server", "client", "transport-streamable-http-server", "reqwest"]\npath = "tests/stress_streamable_http_server.rs"\n' >> $side/crates/rmcp/Cargo.toml
+            (cd $side && cargo test --release -p rmcp --features server,client,transport-streamable-http-server,reqwest \
+               --test stress_streamable_http_server --no-run 2>&1) | tee $side-build.log | tail -5
+            bin=$(sed -n 's/.*Executable .*(\(.*stress_streamable_http_server-[^)]*\)).*/\1/p' $side-build.log | tail -1)
+            [ -n "$bin" ] || { echo "no test binary for $side"; exit 1; }
+            # Paths in the log are relative to the workspace when the target dir is inside it.
+            case "$bin" in /*) ;; *) bin="$PWD/$side/$bin" ;; esac
+            cp "$bin" ./stress-$side
+          done
+          ls -l stress-*
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          ulimit -n
+
+      - name: Run
+        env:
+          TEST: ${{ matrix.test }}
+          EXTRA_ENV: ${{ inputs.env }}
+          HEAD_ONLY: ${{ inputs.head_only }}
+        run: |
+          ulimit -n 65536 || true
+          sides="base head"
+          [ "$HEAD_ONLY" = true ] && sides="head"
+          {
+            echo "### $TEST"
+            echo
+            for side in $sides; do
+              echo "#### $side"
+              echo
+              code=0
+              env $EXTRA_ENV ./stress-$side --ignored --nocapture --test-threads=1 --exact "$TEST" > out-$side.txt 2> err-$side.txt || code=$?
+              sed -n 's/^SUMMARY: //p' out-$side.txt
+              echo
+              echo "exit $code"
+              echo
+              if [ $code -ne 0 ]; then
+                echo '```'
+                tail -40 out-$side.txt
+                tail -40 err-$side.txt
+                echo '```'
+              fi
+            done
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          ! grep -q '^exit [1-9]' results.md
