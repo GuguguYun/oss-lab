@@ -1,0 +1,68 @@
+name: sudo ldap_util A/B
+
+# Build sudo_ldap_value_len() / sudo_ldap_value_cat() from the base and head
+# ldap_util.c into a standalone sweep (scripts/sudo-ldap-util-ab.py) with
+# ASan + UBSan and compare the counters.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sudo-project/sudo@main
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  sweep:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Split inputs
+        id: in
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          echo "base_repo=${BASE%@*}" >> "$GITHUB_OUTPUT"; echo "base_ref=${BASE#*@}" >> "$GITHUB_OUTPUT"
+          echo "head_repo=${HEAD%@*}" >> "$GITHUB_OUTPUT"; echo "head_ref=${HEAD#*@}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.in.outputs.base_repo }}
+          ref: ${{ steps.in.outputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.in.outputs.head_repo }}
+          ref: ${{ steps.in.outputs.head_ref }}
+          path: head
+      - name: Sweep
+        env:
+          ASAN_OPTIONS: halt_on_error=0:detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          {
+            echo "| build | commit | counters | sanitizer reports |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p out
+          for v in base head; do
+            python3 -I scripts/sudo-ldap-util-ab.py "$v" "out/$v.c"
+            gcc -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fsanitize-recover=address \
+              -o "out/$v" "out/$v.c"
+            "out/$v" > "out/$v.txt" 2> "out/$v.err" || true
+            echo "| $v | $(git -C $v rev-parse --short HEAD) | $(cat out/$v.txt) | $(grep -cE 'ERROR: AddressSanitizer|runtime error:' out/$v.err) |" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: sweep
+          path: out
