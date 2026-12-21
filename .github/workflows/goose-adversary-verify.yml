@@ -1,0 +1,130 @@
+name: goose Adversary BLOCK verify
+
+# Verification plan of aaif-goose/goose#13271 (reported in #14364): a call
+# blocked by Adversary Mode never runs and never prompts for approval, and both
+# the user and the agent can tell why it stopped.
+#
+# Builds the goose CLI of base and head on one runner and runs the same
+# offline scenario in each GOOSE_MODE: a fake OpenAI-compatible provider makes
+# the main agent ask for a shell call and the Adversary reviewer answer BLOCK
+# (scripts/goose-adversary-*). The job summary compares base and head; the
+# provider request bodies, CLI output, session exports and goose logs are
+# uploaded as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        description: baseline owner/repo
+        default: aaif-goose/goose
+      base_ref:
+        description: baseline branch, tag or commit
+        default: main
+      head_repo:
+        description: candidate owner/repo
+        default: aaif-goose/goose
+      head_ref:
+        description: candidate branch, tag or commit
+        default: main
+      modes:
+        description: GOOSE_MODE values to run
+        default: auto approve
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      BASE_LABEL: ${{ inputs.base_repo }}@${{ inputs.base_ref }}
+      HEAD_LABEL: ${{ inputs.head_repo }}@${{ inputs.head_ref }}
+      MODES: ${{ inputs.modes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Check out base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: src-base
+
+      - name: Check out head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: src-head
+
+      - name: Record tested commits
+        run: |
+          echo "BASE_SHA=$(git -C src-base rev-parse HEAD)" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$(git -C src-head rev-parse HEAD)" >> "$GITHUB_ENV"
+          git -C src-base log -1 --format="base $BASE_LABEL: %H %s"
+          git -C src-head log -1 --format="head $HEAD_LABEL: %H %s"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libdbus-1-dev libxcb1-dev
+
+      - name: Build goose CLI (base, head)
+        run: |
+          mkdir -p bin
+          for side in base head; do
+            if [ $side = head ] && [ "$HEAD_SHA" = "$BASE_SHA" ]; then
+              cp bin/goose-base bin/goose-head
+              continue
+            fi
+            (
+              cd src-$side
+              rustup toolchain install "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+              cargo build --locked -p goose-cli --bin goose
+            )
+            cp target/debug/goose bin/goose-$side
+          done
+          bin/goose-base --version
+          bin/goose-head --version
+          df -h /
+
+      - name: Run scenarios
+        run: |
+          for side in base head; do
+            for mode in $MODES; do
+              echo "::group::$side / $mode"
+              scripts/goose-adversary-scenario.sh $side "$PWD/bin/goose-$side" $mode results/$side/$mode
+              cat results/$side/$mode/fake-server.log
+              echo "exit $(cat results/$side/$mode/exit-code), marker $(cat results/$side/$mode/marker-exists)"
+              echo "::endgroup::"
+            done
+          done
+
+      - name: Report
+        run: |
+          set +e
+          python3 scripts/goose-adversary-report.py results \
+            "$BASE_LABEL" "$BASE_SHA" "$HEAD_LABEL" "$HEAD_SHA" $MODES > report.md
+          status=$?
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cat report.md
+          exit $status
+
+      - name: Upload scenario files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: goose-adversary-verify
+          path: |
+            results
+            report.md
+          if-no-files-found: ignore
