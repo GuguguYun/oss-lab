@@ -7,6 +7,7 @@
 #   WORK=<dir>                scratch space (one tree per test and size)
 #   GEN=<path to kmod-fake-modules.py>
 #   LIMIT=<seconds per command, default 600>
+#   ASLIMIT=<address space limit per command in bytes, default unlimited>
 #
 # Rows: | test | n | build | seconds | max RSS (MB) | exit | stderr lines | output |
 set -u
@@ -21,8 +22,8 @@ run() {
 	local tag=$1
 	shift
 	mkdir -p "$WORK/log"
-	/usr/bin/time -f '%e %M' -o "$WORK/log/$tag.time" timeout "$LIMIT" "$@" \
-		> "$WORK/log/$tag.out" 2> "$WORK/log/$tag.err"
+	/usr/bin/time -f '%e %M' -o "$WORK/log/$tag.time" timeout "$LIMIT" \
+		prlimit --as="${ASLIMIT:-unlimited}" "$@" > "$WORK/log/$tag.out" 2> "$WORK/log/$tag.err"
 	echo $? > "$WORK/log/$tag.rc"
 }
 
@@ -351,8 +352,10 @@ depmod-generic)
 	;;
 graphs)
 	# small hand-made dependency graphs around depmod's cycle report and
-	# modprobe -r's softdep handling; n = diamond depths after a cycle
+	# modprobe -r's softdep handling; n = diamond depths after a cycle.
+	# A depmod that never ends eats the runner's memory in seconds: cap it.
 	LIMIT=60
+	ASLIMIT=$((2 * 1024 * 1024 * 1024))
 	mkdir -p "$WORK/log" "$WORK/spec"
 	errs() {
 		grep -v 'modules.builtin' "$WORK/log/$1.err" | head -6 | cut -c1-160 |
