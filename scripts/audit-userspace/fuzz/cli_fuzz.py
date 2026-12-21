@@ -20,7 +20,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from triage import parse, key_of  # noqa: E402
 
-bindir, seeddir, seconds, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+bindir, seeddir, seconds, outdir = (os.path.abspath(sys.argv[1]), sys.argv[2],
+                                    int(sys.argv[3]), os.path.abspath(sys.argv[4]))
 jobs = int(sys.argv[5]) if len(sys.argv) > 5 else os.cpu_count() or 2
 os.makedirs(outdir, exist_ok=True)
 

@@ -32,6 +32,12 @@ on:
       targets:
         description: "JSON list of libFuzzer targets"
         default: '["feed","buffer","file","expr"]'
+      shards:
+        description: "JSON list of shard numbers per target (and for the CLI job)"
+        default: '[1,2]'
+      max_len:
+        description: libFuzzer -max_len
+        default: "32768"
 
 jobs:
   libfuzzer:
@@ -41,6 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(inputs.targets) }}
+        shard: ${{ fromJSON(inputs.shards) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -74,7 +81,7 @@ jobs:
           mkdir -p corpus crashes
           ./out/fuzz_${{ matrix.target }} -fork=$(nproc) -ignore_crashes=1 \
             -ignore_timeouts=1 -ignore_ooms=1 -max_total_time=${{ inputs.seconds }} \
-            -timeout=25 -rss_limit_mb=3072 -max_len=65536 -detect_leaks=${{ inputs.leaks }} \
+            -timeout=25 -rss_limit_mb=3072 -max_len=${{ inputs.max_len }} -seed=${{ matrix.shard }}${{ github.run_number }} -detect_leaks=${{ inputs.leaks }} \
             -dict=au.dict -artifact_prefix=crashes/ corpus seeds > fuzz.log 2>&1 || true
           tail -5 fuzz.log
 
@@ -87,7 +94,7 @@ jobs:
           python3 scripts/audit-userspace/fuzz/triage.py reports \
             ${{ matrix.target }}=out/fuzz_${{ matrix.target }}:crashes > triage.md
           {
-            echo "### fuzz_${{ matrix.target }} on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
+            echo "### fuzz_${{ matrix.target }} shard ${{ matrix.shard }} on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
             echo
             echo "time ${{ inputs.seconds }} s, $(nproc) workers, leaks=${{ inputs.leaks }}; seeds $(ls seeds | wc -l), corpus $(ls corpus | wc -l), crash files $(ls crashes | wc -l)"
             echo
@@ -102,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fuzz-${{ matrix.target }}
+          name: fuzz-${{ matrix.target }}-${{ matrix.shard }}
           path: |
             crashes
             reports
@@ -114,6 +121,10 @@ jobs:
   cli:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -142,7 +153,7 @@ jobs:
           python3 scripts/audit-userspace/fuzz/cli_fuzz.py out seeds \
             ${{ inputs.cli_seconds }} cli-crashes $(nproc) > cli.md
           {
-            echo "### ausearch / aureport / aulast on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
+            echo "### ausearch / aureport / aulast shard ${{ matrix.shard }} on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
             echo
             cat cli.md
           } >> "$GITHUB_STEP_SUMMARY"
@@ -150,7 +161,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fuzz-cli
+          name: fuzz-cli-${{ matrix.shard }}
           path: |
             cli-crashes
             cli.md

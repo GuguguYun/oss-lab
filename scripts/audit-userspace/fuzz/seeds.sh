@@ -29,7 +29,7 @@ if sudo -n true 2>/dev/null; then
 	sudo auditctl -D > /dev/null 2>&1
 	sudo cp /var/log/audit/audit.log "$out/real.full" 2>/dev/null &&
 		sudo chown "$(id -u)" "$out/real.full" &&
-		split -l 150 -d -a 3 "$out/real.full" "$out/real-" &&
+		split -l 40 -d -a 3 "$out/real.full" "$out/real-" &&
 		rm -f "$out/real.full"
 	sudo systemctl stop auditd 2>/dev/null || true
 fi
