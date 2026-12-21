@@ -78,7 +78,9 @@ jobs:
             cflags="-O2 -g"
             ldflags=""
           fi
-          for side in base head; do
+          sides="base head"
+          [ "${{ inputs.base }}" = "${{ inputs.head }}" ] && sides=base
+          for side in $sides; do
             if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
             git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
             git -C $side log -1 --format="$side: %H %s"
@@ -115,13 +117,14 @@ jobs:
           ASAN_OPTIONS: detect_leaks=0:exitcode=99
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
-          builds="base=$PWD/inst-base head=$PWD/inst-head"
+          builds="base=$PWD/inst-base"
+          [ -d inst-head ] && builds="$builds head=$PWD/inst-head"
           [ "${{ inputs.ubuntu }}" = true ] && builds="$builds ubuntu=$PWD/inst-ubuntu"
           mkdir work
           {
             echo "### $TEST (sanitize=${{ inputs.sanitize }})"
             echo
-            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD 2>/dev/null || echo same as base))"
             echo
             echo "| scenario | n | command | build | seconds | max RSS (MB) | exit | out lines | out md5 | stderr lines | sanitizer reports |"
             echo "|---|---|---|---|---|---|---|---|---|---|---|"
