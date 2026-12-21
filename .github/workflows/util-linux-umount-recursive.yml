@@ -1,0 +1,62 @@
+name: util-linux umount -R A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+      counts:
+        description: number of bind mounts below the umount -R target
+        default: "1000 2500 5000 10000"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            meson setup $side/build $side --buildtype=release -Dbuild-python=disabled > $side-meson.log
+            ninja -C $side/build mount umount > $side-ninja.log
+          done
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          wc -l < /proc/self/mountinfo
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### umount -R of a tmpfs with N bind mounts below it"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo
+            echo "| build | bind mounts | mountinfo lines | umount -R (s) | exit | left mounted |"
+            echo "|---|---|---|---|---|---|"
+            for n in ${{ inputs.counts }}; do
+              sudo scripts/umount-recursive.sh base "$PWD/base/build" $n
+              sudo scripts/umount-recursive.sh head "$PWD/head/build" $n
+            done
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results.md
