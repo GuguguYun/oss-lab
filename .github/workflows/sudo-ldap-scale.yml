@@ -1,0 +1,179 @@
+name: sudo LDAP backend at scale
+
+# sudo built --with-ldap against a local slapd holding thousands to 100k
+# sudoRole entries, entries with up to 100k values in one attribute, users in
+# thousands of groups and netgroup grants.  Times sudo -l / -ll / -U -l /
+# -l cmd / running a command / -v per tier for base, head (optional) and the
+# runner's sudo-ldap package, with a plain and an ASan+UBSan build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sudo-project/sudo@main
+      head:
+        description: "candidate <owner/repo>@<ref> (empty: base only)"
+        default: ""
+      families:
+        description: "entries fat groups netgroup"
+        default: "entries fat groups netgroup"
+      variants:
+        description: "plain asan"
+        default: "plain asan"
+      entries:
+        description: sizes for the entries family
+        default: "1000 3000 10000 30000 100000"
+      fat:
+        description: values per attribute for the fat family
+        default: "1000 10000 30000 100000"
+      groups:
+        description: group counts for the groups family
+        default: "100 1000 3000 10000 20000"
+      netgroup:
+        description: sizes for the netgroup family
+        default: "1000 10000 30000"
+      ubuntu:
+        description: also time the runner's sudo-ldap package (plain only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          FAMILIES: ${{ inputs.families }}
+          VARIANTS: ${{ inputs.variants }}
+          S_entries: ${{ inputs.entries }}
+          S_fat: ${{ inputs.fat }}
+          S_groups: ${{ inputs.groups }}
+          S_netgroup: ${{ inputs.netgroup }}
+        run: |
+          for f in $FAMILIES; do
+            v=S_$f
+            for var in $VARIANTS; do
+              jq -nc --arg f "$f" --arg v "$var" --arg s "${!v}" '{family: $f, variant: $v, sizes: $s}'
+            done
+          done | jq -sc . > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.family }} (${{ matrix.variant }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libpam0g-dev libssl-dev zlib1g-dev libldap-dev libsasl2-dev time >/dev/null
+          # ASan needs the classic mmap layout on 24.04 kernels
+          sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Build base and head
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          extra=
+          [ "$VARIANT" = asan ] && extra=--enable-sanitizer
+          for side in base head; do
+            if [ $side = base ]; then spec=$BASE; else spec=$HEAD; fi
+            [ -n "$spec" ] || continue
+            git clone -q --filter=blob:none "https://github.com/${spec%@*}.git" src-$side
+            git -C src-$side checkout -q "${spec#*@}"
+            git -C src-$side log -1 --format="$side: %H %s" | tee -a "$GITHUB_STEP_SUMMARY"
+            p=/opt/sudo-$side
+            (cd src-$side && ./configure --prefix=$p --sysconfdir=$p/etc --with-ldap \
+              --with-ldap-conf-file=$p/etc/ldap.conf --with-nsswitch=$p/etc/nsswitch.conf \
+              --with-rundir=$p/run --with-vardir=$p/var --without-sendmail --disable-nls \
+              $extra > configure.log 2>&1) || { tail -50 src-$side/configure.log; exit 1; }
+            make -C src-$side -j"$(nproc)" > $side-make.log 2>&1 || { tail -80 $side-make.log; exit 1; }
+            sudo make -C src-$side install > $side-install.log 2>&1 || { tail -50 $side-install.log; exit 1; }
+            ls -l $p/bin/sudo $p/libexec/sudo/sudoers.so
+            sudo $p/bin/sudo -V | head -1
+          done
+
+      - name: Install the distro sudo-ldap
+        if: inputs.ubuntu && matrix.variant == 'plain'
+        run: |
+          apt-cache policy sudo-ldap
+          sudo SUDO_FORCE_REMOVE=yes DEBIAN_FRONTEND=noninteractive apt-get install -y -q sudo-ldap > ubuntu-install.log 2>&1 ||
+            { tail -30 ubuntu-install.log; exit 1; }
+          dpkg -s sudo-ldap | sed -n 's/^Version: /ubuntu sudo-ldap: /p' | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo -V | head -3
+          strings /usr/libexec/sudo/sudoers.so | grep -E '^/etc/.*(ldap|nsswitch)' | sort -u
+          sudo true
+
+      - name: Users and groups
+        env:
+          FAMILY: ${{ matrix.family }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          for i in $(seq 0 9); do sudo groupadd -g $((30000 + i)) ldapg$i; done
+          sudo useradd -M -u 30000 -G "$(seq -s, -f 'ldapg%g' 0 9)" ldapu
+          id ldapu
+          if [ "$FAMILY" = groups ]; then
+            n=0
+            for g in $SIZES; do sudo useradd -M -u $((31000 + n)) gu$g; n=$((n + 1)); done
+          fi
+
+      - name: Generate data and load slapd
+        env:
+          FAMILY: ${{ matrix.family }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          /usr/bin/time -f 'generate: %e s, %M KB' python3 scripts/sudo-ldap-gen.py data "$FAMILY" $SIZES
+          ls -l data
+          sudo bash scripts/sudo-ldap-setup.sh src-base data 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Benchmark
+        env:
+          VARIANT: ${{ matrix.variant }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          impls="base=/opt/sudo-base"
+          [ -n "$HEAD" ] && impls="$impls head=/opt/sudo-head"
+          [ "${{ inputs.ubuntu }}" = true ] && [ "$VARIANT" = plain ] && impls="$impls ubuntu=/usr"
+          san=()
+          [ "$VARIANT" = asan ] && san=(ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=0)
+          sudo env "${san[@]}" bash scripts/sudo-ldap-run.sh data "$PWD/work" $impls
+          sudo chown -R "$(id -u)" work
+
+      - name: Report
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.family }} (${{ matrix.variant }})"
+            echo
+            python3 scripts/sudo-ldap-report.py work
+          } > report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cp report.md work/ 2>/dev/null || true
+          cp ./*-make.log data/tiers work/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sudo-ldap-${{ matrix.family }}-${{ matrix.variant }}
+          path: work
+          retention-days: 14
