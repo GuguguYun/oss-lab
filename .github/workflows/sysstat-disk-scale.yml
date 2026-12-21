@@ -1,0 +1,89 @@
+name: sysstat disk scale A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      head:
+        description: "candidate <owner/repo>@<ref> (empty: none)"
+        default: ""
+      sizes:
+        description: loop devices and wwn-0x links
+        default: "500 1000 2000 4000"
+      modes:
+        description: 'JSON list: dangling (no disk has a wwn link), linked (every disk has one)'
+        default: '["dangling", "linked"]'
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(inputs.modes) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ubuntu sysstat for comparison
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q sysstat strace time
+          dpkg -s sysstat | grep '^Version'
+          mkdir system
+          ln -s /usr/lib/sysstat/sadc /usr/bin/sar /usr/bin/iostat system/
+
+      - name: Build baseline and candidate
+        run: |
+          sides=base
+          [ -n "${{ inputs.head }}" ] && sides="base head"
+          for side in $sides; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && ./configure --disable-nls --disable-sensors --disable-pcp > ../$side-configure.log && make sadc sar iostat > ../$side-make.log)
+          done
+
+      - name: Runner facts
+        run: |
+          {
+            uname -a
+            nproc
+            systemctl --version | head -1
+            echo "max_loop: $(cat /sys/module/loop/parameters/max_loop 2>/dev/null || echo n/a)"
+            echo "loop devices: $(losetup -a | wc -l)"
+            for d in /dev/disk/*; do echo "$d: $(ls "$d" | wc -l)"; done
+            ls -l /dev/disk/by-id
+            echo
+          } | tee env.txt
+
+      - name: Benchmark
+        run: |
+          builds="system=$PWD/system base=$PWD/base"
+          [ -d head ] && builds="$builds head=$PWD/head"
+          {
+            echo "### sadc -S DISK, sar -d -j id, iostat -j id with N loop devices and N wwn-0x links ($MODE)"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head || 'none' }} $([ -d head ] && git -C head rev-parse --short HEAD), system: $(dpkg-query -W -f '${Version}' sysstat)"
+            echo
+            scripts/sysstat/disk-scale.sh "$MODE" "${{ inputs.sizes }}" $builds
+            echo
+            echo "#### system calls (strace -c)"
+            echo
+            cat strace.md
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+        env:
+          MODE: ${{ matrix.mode }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.mode }}
+          path: |
+            results.md
+            env.txt
+            *-configure.log
+            *-make.log
