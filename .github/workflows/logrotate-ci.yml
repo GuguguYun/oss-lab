@@ -1,0 +1,323 @@
+name: logrotate CI
+
+# The jobs of logrotate .github/workflows/build-ci.yml, run on demand for any
+# repo@ref (fork workflows are not triggered).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: logrotate/logrotate
+      ref:
+        description: branch, tag or commit
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+
+  build-linux:
+    name: Build with ${{ matrix.cc }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [ gcc, clang ]
+        os: [ ubuntu-22.04, ubuntu-24.04, ubuntu-26.04 ]
+    runs-on: ${{ matrix.os }}
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Update apt metadata cache
+      run: sudo apt-get update
+
+    - name: Install dependencies
+      run: sudo apt-get install -y acl automake libacl1-dev libpopt-dev libselinux1-dev rpm
+
+    - name: Install Ubuntu 26.04 dependencies
+      if: matrix.os == 'ubuntu-26.04'
+      run: sudo apt-get install -y elfutils
+
+    - name: Show compiler version
+      run: '"$CC" --version'
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Configure
+      run: ./configure --enable-werror --disable-silent-rules || ( cat config.log; exit 1; )
+
+    - name: Build
+      run: make -k
+
+    - name: Testsuite
+      run: make -j9 check || ( cat test/test-suite.log; exit 1; )
+
+    - name: Install
+      run: sudo make install
+
+    - name: Installcheck
+      run: make installcheck
+
+    - name: Distcheck
+      run: make -j9 distcheck DISTCHECK_CONFIGURE_FLAGS="--enable-werror --disable-silent-rules"
+
+    - name: Build rpm
+      run: make rpm RPM_FLAGS="--nodeps"
+
+
+  build-macos:
+    name: Build with clang on macOS
+    runs-on: macOS-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Install dependencies
+      run: brew install automake coreutils flock popt
+
+    - name: Show compiler version
+      run: cc --version
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Set include paths for brew
+      run: |
+        echo "CFLAGS=-O2 -g -I$(brew --prefix)/include" >> $GITHUB_ENV
+        echo "LDFLAGS=-L$(brew --prefix)/lib" >> $GITHUB_ENV
+
+    - name: Configure
+      run: ./configure --enable-werror --disable-silent-rules || ( cat config.log; exit 1; )
+
+    - name: Build
+      run: make -k
+
+    - name: Testsuite
+      run: make -j9 check || ( cat test/test-suite.log; exit 1; )
+
+    - name: Install
+      run: sudo make install
+
+    - name: Installcheck
+      run: make installcheck
+
+    - name: Distcheck
+      run: make -j9 distcheck DISTCHECK_CONFIGURE_FLAGS="--enable-werror --disable-silent-rules"
+
+
+  build-clang-analyzer:
+    name: Clang Analyzer
+    runs-on: ubuntu-26.04
+    env:
+      CC: clang-23
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Install Clang repo
+      run: |
+        wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --yes --dearmor --output /usr/share/keyrings/llvm-snapshot.gpg
+        echo 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' | sudo tee /etc/apt/sources.list.d/llvm-snapshot.list
+        sudo apt-get update -q
+
+    - name: Install dependencies
+      run: sudo apt-get install -y automake clang-23 clang-tools-23 libacl1-dev libpopt-dev libselinux1-dev
+
+    - name: Show compiler version
+      run: '"$CC" --version'
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Configure
+      run: scan-build-23 -analyze-headers --status-bugs ./configure --enable-werror --disable-silent-rules
+
+    - name: Analyze
+      run: scan-build-23 -analyze-headers --status-bugs make -j"$(nproc)"
+
+
+  build-clang-sanitizer:
+    name: Clang Sanitizer
+    runs-on: ubuntu-26.04
+    env:
+      CC: clang-23
+      CFLAGS: '-O1 -g -fsanitize=address -fsanitize-address-use-after-scope -fno-omit-frame-pointer -fsanitize=undefined -fsanitize=nullability -fsanitize=implicit-conversion -fsanitize=integer -fsanitize=float-divide-by-zero -fsanitize=local-bounds'
+      ASAN_OPTIONS: strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1
+      UBSAN_OPTIONS: print_stacktrace=1:print_summary=1:halt_on_error=1
+      LSAN_OPTIONS: suppressions=test/leak_san_suppress.txt
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Install Clang repo
+      run: |
+        wget -O - https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --yes --dearmor --output /usr/share/keyrings/llvm-snapshot.gpg
+        echo 'deb [signed-by=/usr/share/keyrings/llvm-snapshot.gpg] http://apt.llvm.org/resolute/ llvm-toolchain-resolute-23 main' | sudo tee /etc/apt/sources.list.d/llvm-snapshot.list
+        sudo apt-get update -q
+
+    - name: Install dependencies
+      run: sudo apt-get install -y acl automake clang-23 libacl1-dev libpopt-dev libselinux1-dev
+
+    - name: Show compiler version
+      run: '"$CC" --version'
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Configure
+      run: ./configure --enable-werror --disable-silent-rules || ( cat config.log; exit 1; )
+
+    - name: Build
+      run: make -j"$(nproc)"
+
+    - name: Testsuite
+      run: make -j9 check || ( cat test/test-suite.log; exit 1; )
+
+    - name: Scan for sanitizer issues
+      run: |
+        issues="$( grep -riE 'sanitizer|runtime error' test/*.log )" || true
+        if [ -n "$issues" ]; then
+            echo "Found sanitizer issues:"
+            echo "$issues"
+            exit 1;
+        fi
+
+
+  build-gcc-analyzer:
+    name: GCC Analyzer
+    runs-on: ubuntu-26.04
+    env:
+      CC: gcc-16
+      CFLAGS: -O3 -flto=auto -finline-limit=1000 -fanalyzer
+      LDFLAGS: -O3 -flto=auto -finline-limit=1000 -fanalyzer
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Update apt metadata cache
+      run: sudo apt-get update
+
+    - name: Install dependencies
+      run: sudo apt-get install -y automake gcc-16 libacl1-dev libpopt-dev libselinux1-dev
+
+    - name: Show compiler version
+      run: '"$CC" --version'
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Configure
+      run: ./configure --enable-werror --disable-silent-rules || ( cat config.log; exit 1; )
+
+    - name: Analyze
+      run: make -j"$(nproc)"
+
+
+  build-gcc-c89:
+    name: GCC C89
+    runs-on: ubuntu-latest
+    env:
+      CFLAGS: -O2 -g -std=c89
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+    - name: Update apt metadata cache
+      run: sudo apt-get update
+
+    - name: Install dependencies
+      run: sudo apt-get install -y automake libacl1-dev libpopt-dev libselinux1-dev
+
+    - name: Show compiler version
+      run: cc --version
+
+    - name: Bootstrap
+      run: ./autogen.sh
+
+    - name: Configure
+      run: ./configure --enable-werror --disable-silent-rules || ( cat config.log; exit 1; )
+
+    - name: Build
+      run: make -j"$(nproc)"
+
+
+  space-check:
+    name: Space Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0
+
+    - name: Show commit
+      run: |
+        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
+        git log -1 --format='%H %s'
+
+      - name: Spaces check
+        run: git diff-tree --check $(git hash-object -t tree /dev/null) HEAD
+
+      - name: Tab check
+        run: |
+          issues="$( grep "$(printf '\t')" config.c log.{c,h} logrotate.{c,h} )" || true
+          if [ -n "$issues" ]; then
+              echo "Found tab issues:"
+              echo "$issues"
+              exit 1;
+          fi

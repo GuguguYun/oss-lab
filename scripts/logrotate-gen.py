@@ -54,8 +54,14 @@ def main():
     else:
         extra = "    rotate 7\n"
         olddir = logs
+        # dateext: the rotation count is reached, so every rotation also
+        # removes the oldest rotated log
         if scenario in ("dateext", "olddir"):
-            extra += "    dateext\n"
+            extra = "    rotate 3\n    dateext\n"
+        if scenario == "delaycompress":
+            # compress with cat, so the run is not dominated by gzip
+            extra = ("    rotate 2\n    dateext\n    compress\n    delaycompress\n"
+                     "    compresscmd /bin/cat\n    compressext .gz\n")
         if scenario == "olddir":
             extra += "    olddir old\n"
             olddir = os.path.join(logs, "old")
@@ -71,6 +77,11 @@ def main():
             if scenario in ("dateext", "olddir"):
                 for suffix in old_dates:
                     touch(os.path.join(olddir, name + suffix))
+            elif scenario == "delaycompress":
+                # two compressed rotations and the previous, still uncompressed one
+                touch(os.path.join(logs, name + old_dates[2] + ".gz"))
+                touch(os.path.join(logs, name + old_dates[1] + ".gz"))
+                touch(os.path.join(logs, name + old_dates[0]))
             elif scenario == "unlimited":
                 for idx in (1, 2):
                     touch(os.path.join(logs, "%s.%d" % (name, idx)))

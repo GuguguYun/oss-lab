@@ -45,9 +45,11 @@ check() {
 	dryrun)
 		echo "$(find "$root/logs" -maxdepth 1 -name '*.log.1' | wc -l)/0 .1" ;;
 	dateext)
-		echo "$(find "$root/logs" -maxdepth 1 -name "*.log-$today" | wc -l)/$n dated" ;;
+		echo "$(find "$root/logs" -maxdepth 1 -name "*.log-$today" | wc -l)/$n today, $(find "$root/logs" -maxdepth 1 -name '*.log-*' | wc -l)/$((n * 3)) rotated" ;;
+	delaycompress)
+		echo "$(find "$root/logs" -maxdepth 1 -name "*.log-$today" | wc -l)/$n today, $(find "$root/logs" -maxdepth 1 -name '*.gz' | wc -l)/$n .gz" ;;
 	olddir)
-		echo "$(find "$root/logs/old" -maxdepth 1 -name "*.log-$today" | wc -l)/$n dated" ;;
+		echo "$(find "$root/logs/old" -maxdepth 1 -name "*.log-$today" | wc -l)/$n today, $(find "$root/logs/old" -maxdepth 1 -name '*.log-*' | wc -l)/$((n * 3)) rotated" ;;
 	unlimited)
 		echo "$(find "$root/logs" -maxdepth 1 -name '*.log.3' | wc -l)/$n .3" ;;
 	state)
@@ -62,7 +64,7 @@ for n in $sizes; do
 		label=${spec%%=*}
 		bin=${spec#*=}
 		if [ -n "${stopped[$label]:-}" ]; then
-			echo "| $scenario | $n | $label | skipped (${stopped[$label]}) | | | | | |"
+			echo "| $scenario | $n | $label | skipped (${stopped[$label]}) | | | | | | |"
 			continue
 		fi
 		root=$work/$scenario-$n-$label
@@ -89,7 +91,9 @@ for n in $sizes; do
 			growth=$(awk -v t="$secs" -v pt="${prev_t[$label]}" -v n="$n" -v pn="${prev_n[$label]}" \
 				'BEGIN { r = n / pn; if (pt > 0) printf "x%.1f (lin x%.1f, quad x%.1f)", t / pt, r, r * r }')
 		fi
-		echo "| $scenario | $n | $label | $secs | $((rss / 1024)) | $rc | $(check "$root" "$n") | $errors $first | $growth |"
+		# the names of all files left, to compare the results of the builds
+		tree=$(cd "$root" && find logs | sort | md5sum | cut -c1-8)
+		echo "| $scenario | $n | $label | $secs | $((rss / 1024)) | $rc | $(check "$root" "$n") | $tree | $errors $first | $growth |"
 		if [ "$rc" = 124 ]; then
 			stopped[$label]="timed out at $n"
 		elif awk -v t="$secs" -v l="$limit" 'BEGIN { exit !(t > l) }'; then

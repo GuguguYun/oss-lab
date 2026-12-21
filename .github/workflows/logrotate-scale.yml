@@ -11,7 +11,7 @@ on:
         type: boolean
         default: true
       scenarios:
-        description: JSON list of scenarios (glob dateext olddir unlimited snippets state state-expired dryrun shared nonforce)
+        description: JSON list of scenarios (glob dateext olddir delaycompress unlimited snippets state state-expired dryrun shared nonforce)
         default: '["glob","dateext","olddir","unlimited","snippets","state","state-expired","dryrun","shared","nonforce"]'
       sizes:
         description: number of log files
@@ -85,8 +85,8 @@ jobs:
             echo
             sed 's/^/- /' commits.txt
             echo
-            echo "| scenario | N | build | time (s) | max RSS (MB) | exit | check | error lines (first) | growth vs previous N |"
-            echo "|---|---|---|---|---|---|---|---|---|"
+            echo "| scenario | N | build | time (s) | max RSS (MB) | exit | check | files left (hash) | error lines (first) | growth vs previous N |"
+            echo "|---|---|---|---|---|---|---|---|---|---|"
             # shellcheck disable=SC2046
             scripts/logrotate-scale.sh -l "${{ inputs.limit }}" "$SCENARIO" "$sizes" $(cat bins.txt)
           } | tee results.md
