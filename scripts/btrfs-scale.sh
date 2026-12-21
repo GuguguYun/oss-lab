@@ -48,6 +48,21 @@ t() {
 
 note() { row "$1" "$2" "$3" - - - "$4"; }
 
+# same <step> <n> <btrfs args...>: run btrfs on every side, note whether stdout is byte for byte
+# the same (sha256, size, longest line); for n <= 12 the outputs are kept in LOGDIR
+same() {
+	local step=$1 n=$2 side h ref="" res=same sums=""; shift 2
+	for side in "${sides[@]}"; do
+		"${bin[$side]}/btrfs" "$@" > "$W/same-$side" 2> /dev/null
+		h=$(sha256sum < "$W/same-$side" | cut -c1-16)
+		[ -z "$ref" ] && ref=$h
+		[ "$h" = "$ref" ] || res=DIFFERENT
+		sums="$sums $side=$h $(wc -c < "$W/same-$side")B/$(awk '{ if (length > m) m = length } END { print m + 0 }' "$W/same-$side")w"
+		[ "$n" -le 12 ] && cp "$W/same-$side" "$LOGDIR/$test-$step-$side-$n.txt"
+	done
+	note "$step" "$n" all "$res:$sums"
+}
+
 newimg() { rm -f "$1"; truncate -s "${IMGSIZE:-24G}" "$1"; }
 
 # sha256 over the names and contents of all regular files below $1
@@ -207,6 +222,12 @@ for n in $sizes; do
 			t qgroup-show-sort "$side" "$n" "$b/btrfs" qgroup show --sort=-excl,qgroupid "$W/mnt"
 			t qgroup-show-json "$side" "$n" "$b/btrfs" --format json qgroup show "$W/mnt"
 		done
+		if [ ${#sides[@]} -gt 1 ]; then
+			same qgroup-show-same "$n" qgroup show "$W/mnt"
+			same qgroup-show-pcre-same "$n" qgroup show -pcre "$W/mnt"
+			same qgroup-show-sort-same "$n" qgroup show --sort=-excl,qgroupid "$W/mnt"
+			same qgroup-show-json-same "$n" --format json qgroup show -pcre "$W/mnt"
+		fi
 		umount "$W/mnt"; offline_checks "$n" ;;
 	send-multi)
 		# one "btrfs send -c" of n read-only snapshots, then receive the stream
@@ -339,6 +360,44 @@ os.close(fd)" "$W/mnt/big" "$n"
 			note qgroup-show-p-output "$n" "$side" "$(wc -c < "$W/list") bytes"
 			t qgroup-show-c-json "$side" "$n" "$b/btrfs" --format json qgroup show -c "$W/mnt"
 		done
+		if [ ${#sides[@]} -gt 1 ]; then
+			same qgroup-show-same "$n" qgroup show "$W/mnt"
+			same qgroup-show-p-same "$n" qgroup show -p "$W/mnt"
+			same qgroup-show-pcre-same "$n" qgroup show -pcre "$W/mnt"
+			same qgroup-show-json-same "$n" --format json qgroup show -pcre "$W/mnt"
+		fi
+		umount "$W/mnt" ;;
+	qgroup-layout)
+		# n subvolumes in small groups, all lists of parents and children short:
+		# 1/k holds 3 subvolumes, every 10th subvolume is also in the next 1/k, 2/m holds 4 of 1/k
+		mount_empty
+		"${bin[$first]}/btrfs" quota enable "$W/mnt"
+		python3 "$here/btrfs-subvols.py" create "$W/mnt" "$n"
+		"${bin[$first]}/btrfs" subvolume list "$W/mnt" | awk '{print $2}' > "$W/ids"
+		groups=$(( (n + 2) / 3 + 1 ))
+		for ((k = 0; k < groups; k++)); do
+			"${bin[$first]}/btrfs" qgroup create "1/$k" "$W/mnt"
+			[ $((k % 4)) = 0 ] && "${bin[$first]}/btrfs" qgroup create "2/$((k / 4))" "$W/mnt"
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "1/$k" "2/$((k / 4))" "$W/mnt"
+		done
+		i=0
+		while read -r id; do
+			"${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$id" "1/$((i / 3))" "$W/mnt"
+			[ $((i % 10)) = 0 ] && "${bin[$first]}/btrfs" qgroup assign --no-rescan "0/$id" "1/$((i / 3 + 1))" "$W/mnt"
+			i=$((i + 1))
+		done < "$W/ids"
+		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
+		for side in "${sides[@]}"; do
+			t qgroup-show-pcre "$side" "$n" "${bin[$side]}/btrfs" qgroup show -pcre "$W/mnt"
+		done
+		if [ ${#sides[@]} -gt 1 ]; then
+			same qgroup-show-same "$n" qgroup show "$W/mnt"
+			same qgroup-show-p-same "$n" qgroup show -p "$W/mnt"
+			same qgroup-show-c-same "$n" qgroup show -c "$W/mnt"
+			same qgroup-show-pcre-same "$n" qgroup show -pcre "$W/mnt"
+			same qgroup-show-pc-path-same "$n" qgroup show -pc --sort=path "$W/mnt"
+			same qgroup-show-json-same "$n" --format json qgroup show -pcre "$W/mnt"
+		fi
 		umount "$W/mnt" ;;
 	nested)
 		# a chain of n subvolumes, each created inside the previous one
