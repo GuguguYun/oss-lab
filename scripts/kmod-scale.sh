@@ -349,6 +349,42 @@ depmod-generic)
 		echo '```'
 	done
 	;;
+elf-stats)
+	# __versions entries and undefined symbols of the real modules of the
+	# runner kernel and of Ubuntu's generic kernel (readelf on the
+	# decompressed .ko); n = how many of the biggest modules to list
+	mkdir -p "$WORK/log" "$WORK/ko"
+	img=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+	kv=${img#linux-image-}
+	mkdir -p "$WORK/debs"
+	(cd "$WORK/debs" && apt-get download "linux-modules-$kv" "linux-modules-extra-$kv" > /dev/null)
+	for d in "$WORK"/debs/*.deb; do dpkg-deb -x "$d" "$WORK/debs/x"; done
+	gen=$(find "$WORK/debs/x" -maxdepth 4 -type d -path "*/modules/$kv" | head -1)
+	for src in "/lib/modules/$(uname -r)" "$gen"; do
+		find "$src" -name '*.ko*' | while read -r m; do
+			case $m in
+			*.zst) zstd -qdc "$m" > "$WORK/ko/m.ko" ;;
+			*.xz) xz -dc "$m" > "$WORK/ko/m.ko" ;;
+			*.gz) gzip -dc "$m" > "$WORK/ko/m.ko" ;;
+			*) cp "$m" "$WORK/ko/m.ko" ;;
+			esac
+			# Name Type Address Off Size: the size is 4 fields after the name
+			v=$(readelf -SW "$WORK/ko/m.ko" |
+				awk '{ for (i = 1; i < NF; i++) if ($i == "__versions") print $(i + 4) }')
+			u=$(readelf -sW "$WORK/ko/m.ko" | awk '$7 == "UND" && $8 != "" { n++ } END { print n + 0 }')
+			echo "$(( ${v:+16#$v} + 0 )) $u ${m##*/}" | awk '{ print int($1 / 64), $2, $3 }'
+		done | sort -rn > "$WORK/log/elf-$(basename "$src").txt"
+		f=$WORK/log/elf-$(basename "$src").txt
+		echo
+		echo "$src: $(wc -l < "$f") modules, $(awk '$1 > 0' "$f" | wc -l) with __versions"
+		echo
+		echo '```'
+		echo "versions undefined module"
+		head -"${1:-15}" "$f"
+		awk '{ s += $1; q += $1 * $1; u += $2 } END { printf "total __versions %d, sum of squares %d, undefined %d\n", s, q, u }' "$f"
+		echo '```'
+	done
+	;;
 *)
 	echo "unknown test $test" >&2
 	exit 2

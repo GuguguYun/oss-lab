@@ -108,17 +108,19 @@ jobs:
             [ -s "$f" ] || continue
             { echo "== $f ($(wc -l < "$f") lines)"; head -20 "$f"; } >> samples/stderr.txt
           done
-          [ -f samples/stderr.txt ] && head -c 200000 samples/stderr.txt > samples/stderr-head.txt
           sudo chown -R "$(id -u)" work || true
-          {
-            echo
-            echo "<details><summary>stderr samples</summary>"
-            echo
-            echo '```'
-            head -c 30000 samples/stderr.txt 2>/dev/null
-            echo '```'
-            echo "</details>"
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f samples/stderr.txt ]; then
+            head -c 200000 samples/stderr.txt > samples/stderr-head.txt
+            {
+              echo
+              echo "<details><summary>stderr samples</summary>"
+              echo
+              echo '```'
+              head -c 30000 samples/stderr.txt
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
