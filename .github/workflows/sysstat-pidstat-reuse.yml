@@ -33,6 +33,9 @@ jobs:
               ./configure --disable-nls --disable-sensors --disable-pcp > ../$side-configure.log && make pidstat > ../$side-make.log)
           done
           gcc -O2 -pthread -o scripts/sysstat/reuse scripts/sysstat/reuse.c
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+          which llvm-symbolizer || echo "no llvm-symbolizer"
 
       - name: Reproduce
         run: |
