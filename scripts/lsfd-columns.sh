@@ -45,3 +45,20 @@ echo '```'
 	-Q 'AINODECLASS == "bpf-link"' 2>&1 | head -40
 echo "exit: ${PIPESTATUS[0]}"
 echo '```'
+
+echo
+echo "### signalfd with an empty mask, io_uring"
+echo
+echo '```'
+python3 "$(dirname "$(readlink -f "$0")")/anon-fds.py" > /tmp/anon-fds.out &
+for _ in $(seq 1 30); do [ -s /tmp/anon-fds.out ] && break; sleep 1; done
+read -r apid asfd aring < /tmp/anon-fds.out
+echo "pid $apid signalfd $asfd io_uring $aring"
+for fd in "$asfd" "$aring"; do
+	echo "fdinfo $fd:"
+	cat "/proc/$apid/fdinfo/$fd" 2>&1
+done
+"$lsfd" -p "$apid" -o PID,FD,TYPE,SIGNALFD.MASK,IO-URING.NAPI -Q "FD == $asfd || FD == $aring" 2>&1
+echo "exit: $?"
+kill "$apid"
+echo '```'
