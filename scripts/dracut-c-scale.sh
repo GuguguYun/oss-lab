@@ -406,7 +406,19 @@ a="""""
 EOF
 }
 
+# the upstream extractinitrd test of each tree, with that tree's binary
+t83() {
+        for kv in $(builds); do
+                b=${kv%%=*} d=${kv#*=}
+                [ -d "$d/test/TEST-83-EXTRACTINITRD" ] || continue
+                (cd "$d/test/TEST-83-EXTRACTINITRD" && run t83 1 "$b" - env TESTDIR= V=1 testdir="$d/test" basedir="$d" ./test.sh --all)
+                grep -E '^(I|E): ' "$W/log/$TEST-t83-1-$b.out" | tail -3 | sed "s/^/    $b: /" >&2
+                note "TEST-83 $b: $(grep -cE '^I: Testing' "$W/log/$TEST-t83-1-$b.out") 'I: Testing' lines, last: $(grep -E '^(I|E): ' "$W/log/$TEST-t83-1-$b.out" | tail -1)"
+        done
+}
+
 case $TEST in
+        t83) t83 ;;
         mod-real) mod_real ;;
         mod-fake) mod_fake "$@" ;;
         fw) fw "$@" ;;
