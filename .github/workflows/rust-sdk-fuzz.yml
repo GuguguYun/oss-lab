@@ -1,0 +1,106 @@
+name: rust-sdk fuzz
+
+# Runs the cargo-fuzz targets of modelcontextprotocol/rust-sdk (fuzz/) for a
+# while each. A crash, leak, timeout or OOM fails the job and uploads the
+# reproducer; the summary lists each target's exec count and coverage.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: modelcontextprotocol/rust-sdk
+      ref:
+        description: branch, tag or commit
+        default: main
+      minutes:
+        description: minutes per target
+        default: "30"
+      targets:
+        description: space-separated targets (empty = every target in fuzz/Cargo.toml)
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.t.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: t
+        run: |
+          if [ -n "$TARGETS" ]; then
+            list=$TARGETS
+          else
+            list=$(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -vx rmcp-fuzz)
+          fi
+          echo "targets=$(printf '%s\n' $list | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+        env:
+          TARGETS: ${{ inputs.targets }}
+
+  fuzz:
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.list.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`, target \`$TARGET\`, $MINUTES min" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+          TARGET: ${{ matrix.target }}
+          MINUTES: ${{ inputs.minutes }}
+
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo +nightly install cargo-fuzz --locked
+
+      - name: Build
+        run: cargo +nightly fuzz build "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+
+      - name: Fuzz
+        run: |
+          secs=$((MINUTES * 60))
+          set +e
+          cargo +nightly fuzz run "$TARGET" -- -max_total_time="$secs" -timeout=20 -rss_limit_mb=2048 -print_final_stats=1 2>&1 | tee fuzz.log | grep -vE '^#[0-9]+\s+(NEW|REDUCE|pulse)' 
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo '```'
+            grep -E '^#[0-9]+' fuzz.log | tail -1
+            grep -E 'stat::|SUMMARY|ERROR|panicked|timeout|out-of-memory|leak' fuzz.log | head -20
+            echo '```'
+            echo "exit code: $rc"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+        env:
+          TARGET: ${{ matrix.target }}
+          MINUTES: ${{ inputs.minutes }}
+
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            fuzz/artifacts
+            fuzz.log

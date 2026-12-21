@@ -1,0 +1,158 @@
+name: rust-sdk conformance
+
+# modelcontextprotocol/rust-sdk .github/workflows/conformance.yml run on demand
+# for any repo@ref and any @modelcontextprotocol/conformance version. Every
+# suite runs even when an earlier one fails; the summary lists each suite's
+# result and failing scenarios.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: modelcontextprotocol/rust-sdk
+      ref:
+        description: branch, tag or commit
+        default: main
+      conformance_version:
+        description: "@modelcontextprotocol/conformance version (upstream pins 0.2.0-alpha.12; latest = newest)"
+        default: "0.2.0-alpha.12"
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CV: ${{ inputs.conformance_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`, conformance \`$CV\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build conformance binaries
+        run: cargo build -p mcp-conformance
+
+      - name: Start conformance server
+        run: |
+          PORT=8001 ./target/debug/conformance-server > server.log 2>&1 &
+          echo $! > server.pid
+          for _ in $(seq 1 30); do
+            if curl -s -o /dev/null http://127.0.0.1:8001/mcp; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "conformance server did not become ready" >&2
+          exit 1
+
+      - name: List scenarios
+        run: npx -y "@modelcontextprotocol/conformance@${CV}" list 2>&1 | tee scenarios.txt || true
+
+      - name: Run server suites
+        run: |
+          rc=0
+          run() {
+            name=$1; shift
+            echo "::group::$name"
+            if npx -y "@modelcontextprotocol/conformance@${CV}" server --url http://127.0.0.1:8001/mcp "$@" -o "conformance-results/$name" > "$name.log" 2>&1; then
+              echo "- $name: pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              rc=1
+              echo "- $name: **FAIL**" >> "$GITHUB_STEP_SUMMARY"
+              grep -iE 'fail|✗|error' "$name.log" | head -30 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cat "$name.log"
+            echo "::endgroup::"
+          }
+          run 2025-11-25 --suite all --spec-version 2025-11-25
+          run 2026-07-28 --suite all --spec-version 2026-07-28
+          run pending --suite pending || true
+          run extensions --suite extensions --expected-failures conformance/expected-failures-extensions.yaml
+          exit $rc
+
+      - name: Stop conformance server
+        if: always()
+        run: |
+          kill "$(cat server.pid)" 2>/dev/null || true
+          tail -200 server.log || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-server-results
+          path: |
+            conformance-results
+            *.log
+            scenarios.txt
+
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CV: ${{ inputs.conformance_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`, conformance \`$CV\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Build conformance binaries
+        run: cargo build -p mcp-conformance
+
+      - name: Run client suites
+        run: |
+          rc=0
+          run() {
+            name=$1; shift
+            echo "::group::$name"
+            if npx -y "@modelcontextprotocol/conformance@${CV}" client --command "$(pwd)/target/debug/conformance-client" "$@" -o "conformance-client-results/$name" > "client-$name.log" 2>&1; then
+              echo "- client $name: pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              rc=1
+              echo "- client $name: **FAIL**" >> "$GITHUB_STEP_SUMMARY"
+              grep -iE 'fail|✗|error' "client-$name.log" | head -30 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cat "client-$name.log"
+            echo "::endgroup::"
+          }
+          run 2025-11-25 --suite all --spec-version 2025-11-25
+          run 2026-07-28 --suite all --spec-version 2026-07-28
+          run pending --suite pending || true
+          run extensions --suite extensions --expected-failures conformance/expected-failures-extensions.yaml
+          exit $rc
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-client-results
+          path: |
+            conformance-client-results
+            client-*.log
