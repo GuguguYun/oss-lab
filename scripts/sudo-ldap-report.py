@@ -66,9 +66,9 @@ print("#### growth exponent (CPU user+sys of the sudo process; 1 = linear)")
 print()
 kinds = defaultdict(dict)
 for t in tiers:
-    m = re.match(r"([a-z]+)(\d+)(\+\w+)?$", t)
+    m = re.match(r"([a-z]+)(\d+)([a-z]*)(\+\w+)?$", t)
     if m:
-        kinds[m.group(1) + (m.group(3) or "")][int(m.group(2))] = t
+        kinds[m.group(1) + m.group(3) + (m.group(4) or "")][int(m.group(2))] = t
 print("| kind | impl | cmd | sizes | CPU seconds | exponents | RSS MB |")
 print("|---|---|---|---|---|---|---|")
 for kind, sizes in kinds.items():
@@ -115,7 +115,8 @@ if bad:
 print()
 print("#### search filters sent by sudo (sudoers_debug 1, sudo -l)")
 print()
-print("| tier/impl | searches | longest debug line (bytes) | entries found |")
-print("|---|---|---|---|")
+print("| tier/impl | searches | longest debug line (bytes) | entries found | netgroup searches |")
+print("|---|---|---|---|---|")
 for r in csv.DictReader(open(work + "/filters.tsv"), delimiter="\t"):
-    print("| %s | %s | %s | %s |" % (r["tier"], r["searches"], r["max_filter_bytes"], r["entries_found"]))
+    print("| %s | %s | %s | %s | %s |" % (r["tier"], r["searches"], r["max_filter_bytes"],
+                                         r["entries_found"], r.get("netgroup_searches", "")))

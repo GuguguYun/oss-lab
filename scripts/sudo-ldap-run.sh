@@ -13,7 +13,7 @@ mkdir -p "$work/out" "$work/tmp"
 chmod 1777 "$work/tmp"
 res=$work/results.tsv flt=$work/filters.tsv
 [ -f "$res" ] || printf 'tier\timpl\tcmd\trc\tsec\tuser\tsys\tmaxrss_kb\tlines\tbytes\tmd5\tslapd_ticks\tsan\tstderr\n' > "$res"
-[ -f "$flt" ] || printf 'tier\tsearches\tmax_filter_bytes\tentries_found\n' > "$flt"
+[ -f "$flt" ] || printf 'tier\tsearches\tmax_filter_bytes\tentries_found\tnetgroup_searches\n' > "$flt"
 LIMIT=${LIMIT:-600}
 
 cp -n /etc/group /etc/group.orig
@@ -82,6 +82,7 @@ while read -r base; do
 		case $tier in
 		*+timed) extra=("sudoers_timed yes") ;;
 		*+ngbase) extra=("netgroup_base ou=netgroup,dc=example,dc=com") ;;
+		k*) extra=("netgroup_base ou=nest${tier#k},dc=example,dc=com") ;;
 		esac
 		cp /etc/group.orig /etc/group
 		case $tier in
@@ -106,10 +107,11 @@ while read -r base; do
 			ldapconf "$conf" "$tier" "${extra[@]}" "sudoers_debug 1"
 			(cd / && timeout -k 10 "$LIMIT" runuser -u "$user" -- "$sudo" -n -l) \
 				> /dev/null 2> "$work/out/$tier.$impl.debug"
-			printf '%s\t%s\t%s\t%s\n' "$tier/$impl" \
+			printf '%s\t%s\t%s\t%s\t%s\n' "$tier/$impl" \
 				"$(grep -c "ldap search '" "$work/out/$tier.$impl.debug")" \
 				"$(grep "ldap search '" "$work/out/$tier.$impl.debug" | awk '{ if (length($0) > m) m = length($0) } END { print m + 0 }')" \
-				"$(grep -o '[0-9]* entries found' "$work/out/$tier.$impl.debug" | tr '\n' ' ')" >> "$flt"
+				"$(grep -o '[0-9]* entries found' "$work/out/$tier.$impl.debug" | sort | uniq -c | sort -rn | head -5 | awk '{ printf "%s%s x%s", (NR > 1 ? ", " : ""), $2, $1 }')" \
+				"$(grep -c 'ldap netgroup search filter' "$work/out/$tier.$impl.debug")" >> "$flt"
 			[ "$(wc -c < "$work/out/$tier.$impl.debug")" -gt 100000 ] &&
 				head -c 100000 "$work/out/$tier.$impl.debug" > "$work/out/$tier.$impl.debug.head" &&
 				rm "$work/out/$tier.$impl.debug"

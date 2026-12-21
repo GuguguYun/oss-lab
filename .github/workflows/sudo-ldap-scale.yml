@@ -16,7 +16,7 @@ on:
         description: "candidate <owner/repo>@<ref> (empty: base only)"
         default: ""
       families:
-        description: "entries fat groups netgroup"
+        description: "entries fat groups netgroup nest"
         default: "entries fat groups netgroup"
       variants:
         description: "plain asan"
@@ -33,6 +33,9 @@ on:
       netgroup:
         description: sizes for the netgroup family
         default: "1000 10000 30000"
+      nest:
+        description: depths for the nest family (nested netgroups under netgroup_base)
+        default: "8 12 14 16 18"
       ubuntu:
         description: also time the runner's sudo-ldap package (plain only)
         type: boolean
@@ -59,6 +62,7 @@ jobs:
           S_fat: ${{ inputs.fat }}
           S_groups: ${{ inputs.groups }}
           S_netgroup: ${{ inputs.netgroup }}
+          S_nest: ${{ inputs.nest }}
         run: |
           for f in $FAMILIES; do
             v=S_$f

@@ -17,7 +17,8 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -q slapd ldap-utils >/dev/null
 ldap() { "$@" -Q -Y EXTERNAL -H ldapi:///; }
 
 ldap ldapadd -f "$src/docs/schema.olcSudo" >/dev/null
-db=$(ldap ldapsearch -LLL -b cn=config '(olcDatabase=*mdb)' dn | sed -n 's/^dn: //p')
+db=$(ldap ldapsearch -LLL -b cn=config '(objectClass=olcMdbConfig)' dn | sed -n 's/^dn: //p')
+[ -n "$db" ] || { echo 'no mdb database in cn=config' >&2; exit 1; }
 echo "database: $db"
 ldap ldapmodify >/dev/null <<EOF
 dn: $db

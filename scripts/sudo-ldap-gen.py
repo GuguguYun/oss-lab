@@ -24,8 +24,11 @@ families
             /etc/netgroup and in ou=netgroup (nisNetgroup).  Tier n<N>.
   nest      one rule with sudoHost: +<top> where <top> is a layered netgroup
             DAG of depth K (two netgroups per layer, each member of both in
-            the next layer, no triple matches), so a full walk has 2^K paths.
-            Tier k<K>, netgroup_base ou=nest<K>.
+            the next layer, the last layer includes <top> again), so a full
+            walk has 2^K paths.  Tier k<K>: no triple matches; tier k<K>m:
+            <top> also includes a netgroup with (,,) after the DAG, so the
+            rule matches only once the DAG has been walked.
+            netgroup_base ou=nest<K> / ou=nest<K>m.
   ngesc     ldapu is in a single netgroup named "ne" + "*" * L, one
             ou=ngesc<L> per L, for sudo_ldap_build_pass1's netgroup budget.
             Sizes may be ranges ("1-900").  Tier x<L>, sudoers base ou=escbase.
@@ -184,24 +187,32 @@ def netgroups(out, outdir):
                   [("cn", "ng%d" % k), ("nisNetgroupTriple", triples)])
 
 
-def nest_tier(out, k):
-    tier = "k%d" % k
+def nest_tier(out, k, match):
+    tier = "k%d%s" % (k, "m" if match else "")
     ou = tier_head(out, tier)
     name = lambda lvl, j: "nk%d_%d_%d" % (k, lvl, j)
     entry(out, "cn=nest," + ou, "sudoRole",
           [("cn", "nest"), ("sudoUser", USER), ("sudoHost", "+" + name(0, 0)),
            ("sudoRunAsUser", "root"), ("sudoCommand", "/usr/bin/nestcmd"),
            ("sudoOrder", "1")])
-    ngou = "ou=nest%d,%s" % (k, BASE)
-    entry(out, ngou, "organizationalUnit", [("ou", "nest%d" % k)])
+    ngou = "ou=nest%s,%s" % (tier[1:], BASE)
+    entry(out, ngou, "organizationalUnit", [("ou", "nest" + tier[1:])])
     for lvl in range(k + 1):
         for j in ((0,) if lvl == 0 else (0, 1)):
             attrs = [("cn", name(lvl, j))]
             if lvl < k:
-                attrs.append(("memberNisNetgroup", [name(lvl + 1, 0), name(lvl + 1, 1)]))
+                members = [name(lvl + 1, 0), name(lvl + 1, 1)]
+                if lvl == 0 and match:
+                    members.append("nk%d_hit" % k)
+                attrs.append(("memberNisNetgroup", members))
             else:
                 attrs.append(("nisNetgroupTriple", "(nohost,nouser,)"))
+                attrs.append(("memberNisNetgroup", name(0, 0)))
             entry(out, "cn=%s,%s" % (name(lvl, j), ngou), "nisNetgroup", attrs)
+    if match:
+        entry(out, "cn=nk%d_hit,%s" % (k, ngou), "nisNetgroup",
+              [("cn", "nk%d_hit" % k), ("nisNetgroupTriple", "(,,)")])
+    return tier
 
 
 def ngesc_tier(out, l):
@@ -233,8 +244,8 @@ def main():
         tier_head(out, "escbase")
     for s in sizes:
         if family == "nest":
-            nest_tier(out, s)
-            tiers.append("k%d" % s)
+            tiers.append(nest_tier(out, s, False))
+            tiers.append(nest_tier(out, s, True))
         elif family == "ngesc":
             ngesc_tier(out, s)
             tiers.append("x%d" % s)
