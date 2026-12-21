@@ -1,0 +1,118 @@
+name: audit-userspace fuzz tools (ausearch / aureport / aulast, libFuzzer)
+
+# Coverage-guided fuzzing of the log readers themselves: ausearch.c,
+# aureport.c and aulast.c are #included by small harnesses with main renamed
+# (scripts/audit-userspace/fuzz/fuzz_au*.c), so every input runs the tool's
+# own line reader, record grouping, ausearch-parse.c extraction, matching and
+# report output under ASan + UBSan.  Tool options come from AU_FUZZ_ARGS.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "<owner/repo> to build"
+        default: linux-audit/audit-userspace
+      ref:
+        description: branch, tag or commit
+        default: master
+      seconds:
+        description: libFuzzer time per configuration
+        default: "1500"
+      max_len:
+        description: libFuzzer -max_len
+        default: "32768"
+      configs:
+        description: "JSON list of {name, bin, args}"
+        default: >-
+          [{"name":"ausearch-raw","bin":"ausearch","args":"--format raw"},
+          {"name":"ausearch-i","bin":"ausearch","args":"-i"},
+          {"name":"ausearch-text","bin":"ausearch","args":"--format text"},
+          {"name":"ausearch-csv","bin":"ausearch","args":"--format csv --extra-labels --extra-keys --extra-time --extra-obj2"},
+          {"name":"ausearch-crit","bin":"ausearch","args":"-i -p 1 -pp 1 -ua 0 -ui 0 --session 1 -su x -o y -hn h -f /x -x /e -c cm -k k -tm t -sv yes -e 0 -gi 0 -vm v --uuid u -sc 2 -n n"},
+          {"name":"aureport-summary","bin":"aureport","args":""},
+          {"name":"aureport-auth","bin":"aureport","args":"-i -au"},
+          {"name":"aureport-files","bin":"aureport","args":"-i -f"},
+          {"name":"aureport-exe","bin":"aureport","args":"-i -x --summary"},
+          {"name":"aulast","bin":"aulast","args":""}]
+
+jobs:
+  tool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cfg: ${{ fromJSON(inputs.configs) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: au
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake libtool gawk clang llvm linux-libc-dev
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | sort -V | tail -1)
+          [ -n "$sym" ] && sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer
+          clang --version | head -1
+
+      - name: Build
+        run: |
+          scripts/audit-userspace/fuzz/build.sh au out
+          scripts/audit-userspace/fuzz/build-tools.sh au out
+
+      - name: Seeds and dictionary
+        run: |
+          scripts/audit-userspace/fuzz/seeds.sh au seeds
+          python3 scripts/audit-userspace/fuzz/mkdict.py au au.dict
+
+      - name: Fuzz ${{ matrix.cfg.name }}
+        env:
+          AU_FUZZ_ARGS: ${{ matrix.cfg.args }}
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=${{ inputs.leaks }}:allocator_may_return_null=1
+        run: |
+          mkdir -p corpus crashes
+          ./out/fuzz_${{ matrix.cfg.bin }} -fork=$(nproc) -ignore_crashes=1 \
+            -ignore_timeouts=1 -ignore_ooms=1 -max_total_time=${{ inputs.seconds }} \
+            -timeout=25 -rss_limit_mb=3072 -max_len=${{ inputs.max_len }} -detect_leaks=${{ inputs.leaks }} \
+            -dict=au.dict -artifact_prefix=crashes/ corpus seeds > fuzz.log 2>&1 || true
+          tail -5 fuzz.log
+
+      - name: Triage
+        if: always()
+        env:
+          AU_FUZZ_ARGS: ${{ matrix.cfg.args }}
+          ASAN_OPTIONS: symbolize=1:detect_leaks=${{ inputs.leaks }}:allocator_may_return_null=1
+        run: |
+          ls crashes | head -50
+          python3 scripts/audit-userspace/fuzz/triage.py reports \
+            ${{ matrix.cfg.name }}=out/fuzz_${{ matrix.cfg.bin }}:crashes > triage.md
+          {
+            echo "### ${{ matrix.cfg.name }} [${{ matrix.cfg.bin }} ${{ matrix.cfg.args }}] on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
+            echo
+            echo "time ${{ inputs.seconds }} s, $(nproc) workers, leaks=${{ inputs.leaks }}; seeds $(ls seeds | wc -l), corpus $(ls corpus | wc -l), crash files $(ls crashes | wc -l)"
+            echo
+            echo '```'
+            grep -E '^#[0-9]+' fuzz.log | tail -2
+            echo '```'
+            echo
+            cat triage.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          tar czf corpus.tgz corpus
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-${{ matrix.cfg.name }}
+          path: |
+            crashes
+            reports
+            triage.md
+            fuzz.log
+            corpus.tgz
+          if-no-files-found: ignore
