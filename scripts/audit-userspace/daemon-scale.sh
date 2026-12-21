@@ -187,7 +187,15 @@ auditd_test() {
 			cpu1=$(proc_cpu "$AUDITD_PID")
 			hwm=$(proc_kb "$AUDITD_PID" VmHWM)
 			"$p/sbin/auditctl" --signal state > /dev/null 2>&1
+			cp /run/audit/auditd.state "$WORK/log/$tag.state" 2>/dev/null
+			local apid=$AUDITD_PID
 			stop_auditd
+			sleep 1
+			journalctl _PID="$apid" --no-pager -q -o cat > "$WORK/log/$tag.journal" 2>/dev/null
+			local jl jrot jbig
+			jl=$(wc -l < "$WORK/log/$tag.journal")
+			jrot=$(grep -c 'rotating log files' "$WORK/log/$tag.journal")
+			jbig=$(grep -c 'larger than max size' "$WORK/log/$tag.journal")
 			total=$(cat "$WORK/log/$tag-storm"*.out | awk '{ s += $1 } END { print s }')
 			logged=$(cat "$d"/log/audit.log* 2>/dev/null | grep -c '^type=SYSCALL.*key="storm"')
 			files=$(ls "$d/log" | wc -l)
@@ -196,7 +204,61 @@ auditd_test() {
 			T_ERR=$(wc -l < "$WORK/log/auditd-$b-$(basename "$d").out")
 			T_SAN=$(san_count "auditd-$b-$(basename "$d")")
 			row auditd "$np" "$b" "storm" \
-				"opens $total, logged $logged ($(awk -v a="$logged" -v t="$total" 'BEGIN { if (t) printf "%.1f", 100 * a / t }')%), kernel lost $((lost1 - lost0)), backlog max $blmax, auditd cpu $(((cpu1 - cpu0) / hz)) s, $files files $bytes MB"
+				"opens $total, logged $logged ($(awk -v a="$logged" -v t="$total" 'BEGIN { if (t) printf "%.1f", 100 * a / t }')%), kernel lost $((lost1 - lost0)), backlog max $blmax, auditd cpu $(((cpu1 - cpu0) / hz)) s, $files files $bytes MB, syslog $jl lines ($jrot rotate, $jbig larger-than-max)"
+			rm -rf "$d/log"
+			audit_reset "$actl"
+		done
+	done
+}
+
+# ckpt_test P...: ausearch --checkpoint every CKI seconds while auditd rotates
+# small logs; every storm event should be read exactly once.
+ckpt_test() {
+	local np b p actl d tag i suid total logged seen uniq runs fails
+	id stormer > /dev/null 2>&1 || useradd -M -s /usr/sbin/nologin stormer
+	suid=$(id -u stormer)
+	mkdir -p /tmp/storm && : > /tmp/storm/f && chmod 755 /tmp/storm && chmod 644 /tmp/storm/f
+	for np in "$@"; do
+		for b in $(builds); do
+			p=$(prefix "$b")
+			actl=$p/sbin/auditctl
+			audit_reset "$actl"
+			tag=ckpt-$np-$b
+			d=$ADROOT/ad-$tag
+			MLF=${MLF:-1} NLOGS=${NLOGS:-99} write_auditd_conf "$d"
+			start_auditd "$b" "$d" || continue
+			"$actl" -b 8192 > /dev/null
+			"$actl" -a always,exit -F arch=b64 -S openat -F uid="$suid" -k storm > /dev/null
+			"$actl" -e 1 > /dev/null
+			rm -f "$WORK/$tag.ckpt" "$WORK/log/$tag-seen"
+			for i in $(seq "$np"); do
+				runuser -u stormer -- "$WORK/storm" /tmp/storm/f "${DUR:-5}" > "$WORK/log/$tag-storm$i.out" &
+			done
+			runs=0 fails=0
+			local end=$((SECONDS + ${DUR:-5} + 3))
+			while [ $SECONDS -lt $end ]; do
+				env $(san_env "$tag-ausearch") "$p/sbin/ausearch" --checkpoint "$WORK/$tag.ckpt" \
+					-if "$d/log" -k storm --raw 2>> "$WORK/log/$tag-ausearch.err" |
+					awk -F'[:)]' '/^type=SYSCALL/ { print $2 }' >> "$WORK/log/$tag-seen"
+				case ${PIPESTATUS[0]} in 0 | 1 | 10 | 11 | 12) ;; *) fails=$((fails + 1)) ;; esac
+				runs=$((runs + 1))
+				sleep "${CKI:-0.3}"
+			done
+			wait
+			"$actl" -e 0 > /dev/null
+			sleep 2
+			env $(san_env "$tag-ausearch") "$p/sbin/ausearch" --checkpoint "$WORK/$tag.ckpt" \
+				-if "$d/log" -k storm --raw 2>> "$WORK/log/$tag-ausearch.err" |
+				awk -F'[:)]' '/^type=SYSCALL/ { print $2 }' >> "$WORK/log/$tag-seen"
+			stop_auditd
+			total=$(cat "$WORK/log/$tag-storm"*.out | awk '{ s += $1 } END { print s }')
+			logged=$(cat "$d"/log/audit.log* 2>/dev/null | grep -c '^type=SYSCALL.*key="storm"')
+			seen=$(wc -l < "$WORK/log/$tag-seen")
+			uniq=$(sort -u "$WORK/log/$tag-seen" | wc -l)
+			T_WALL=${DUR:-5} T_USER=- T_SYS=- T_RSS=0 T_EXIT=$AUDITD_EXIT
+			T_ERR=$(wc -l < "$WORK/log/$tag-ausearch.err")
+			T_SAN=$(san_count "$tag-ausearch")
+			row ckpt "$np" "$b" "ausearch x$runs" "opens $total, in logs $logged ($(ls "$d/log" | wc -l) files), read $seen, unique $uniq, duplicates $((seen - uniq)), missed $((logged - uniq)), ausearch failures $fails"
 			rm -rf "$d/log"
 			audit_reset "$actl"
 		done
@@ -204,6 +266,7 @@ auditd_test() {
 }
 
 case $test in
+ckpt) ckpt_test "$@" ;;
 rules-*) rules_test "${test#rules-}" "$@" ;;
 augenrules) augenrules_test "$@" ;;
 longline) longline_test ;;
