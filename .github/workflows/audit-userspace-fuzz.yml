@@ -1,0 +1,157 @@
+name: audit-userspace fuzz (libFuzzer, ASan + UBSan)
+
+# Malformed, truncated and oversized audit records against libauparse and
+# the log readers:
+# - libFuzzer targets (scripts/audit-userspace/fuzz/fuzz_*.c): the feed
+#   interface in input-chosen chunks, buffer / buffer array, file /
+#   descriptor / FILE pointer sources, and ausearch expressions; every event
+#   is walked field by field with interpretation and normalization;
+# - ausearch, aureport and aulast built with the same sanitizers, fed mutated
+#   logs with many option combinations (cli_fuzz.py).
+# Crash inputs are uploaded as artifacts; the job summaries list unique
+# crashes by their top project frame.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "<owner/repo> to build"
+        default: linux-audit/audit-userspace
+      ref:
+        description: branch, tag or commit
+        default: master
+      seconds:
+        description: libFuzzer time per target
+        default: "1500"
+      cli_seconds:
+        description: time for the ausearch / aureport / aulast job
+        default: "1500"
+      leaks:
+        description: "libFuzzer -detect_leaks (0 or 1)"
+        default: "0"
+      targets:
+        description: "JSON list of libFuzzer targets"
+        default: '["feed","buffer","file","expr"]'
+
+jobs:
+  libfuzzer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.targets) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: au
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake libtool gawk clang llvm linux-libc-dev
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | sort -V | tail -1)
+          [ -n "$sym" ] && sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer
+          clang --version | head -1
+
+      - name: Build
+        run: scripts/audit-userspace/fuzz/build.sh au out
+
+      - name: Seeds and dictionary
+        run: |
+          scripts/audit-userspace/fuzz/seeds.sh au seeds
+          python3 scripts/audit-userspace/fuzz/mkdict.py au au.dict
+
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=${{ inputs.leaks }}:allocator_may_return_null=1
+        run: |
+          mkdir -p corpus crashes
+          ./out/fuzz_${{ matrix.target }} -fork=$(nproc) -ignore_crashes=1 \
+            -ignore_timeouts=1 -ignore_ooms=1 -max_total_time=${{ inputs.seconds }} \
+            -timeout=25 -rss_limit_mb=3072 -max_len=65536 -detect_leaks=${{ inputs.leaks }} \
+            -dict=au.dict -artifact_prefix=crashes/ corpus seeds > fuzz.log 2>&1 || true
+          tail -5 fuzz.log
+
+      - name: Triage
+        if: always()
+        env:
+          ASAN_OPTIONS: symbolize=1:detect_leaks=${{ inputs.leaks }}:allocator_may_return_null=1
+        run: |
+          ls crashes | head -50
+          python3 scripts/audit-userspace/fuzz/triage.py reports \
+            ${{ matrix.target }}=out/fuzz_${{ matrix.target }}:crashes > triage.md
+          {
+            echo "### fuzz_${{ matrix.target }} on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
+            echo
+            echo "time ${{ inputs.seconds }} s, $(nproc) workers, leaks=${{ inputs.leaks }}; seeds $(ls seeds | wc -l), corpus $(ls corpus | wc -l), crash files $(ls crashes | wc -l)"
+            echo
+            echo '```'
+            grep -E '^#[0-9]+' fuzz.log | tail -2
+            echo '```'
+            echo
+            cat triage.md
+          } >> "$GITHUB_STEP_SUMMARY"
+          tar czf corpus.tgz corpus
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            crashes
+            reports
+            triage.md
+            fuzz.log
+            corpus.tgz
+          if-no-files-found: ignore
+
+  cli:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: au
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake libtool gawk clang llvm linux-libc-dev
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | sort -V | tail -1)
+          [ -n "$sym" ] && sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer
+          clang --version | head -1
+
+      - name: Build
+        run: scripts/audit-userspace/fuzz/build.sh au out
+
+      - name: Seeds
+        run: scripts/audit-userspace/fuzz/seeds.sh au seeds
+
+      - name: Fuzz ausearch / aureport / aulast
+        run: |
+          python3 scripts/audit-userspace/fuzz/cli_fuzz.py out seeds \
+            ${{ inputs.cli_seconds }} cli-crashes $(nproc) > cli.md
+          {
+            echo "### ausearch / aureport / aulast on ${{ inputs.repo }}@${{ inputs.ref }} ($(git -C au rev-parse --short HEAD))"
+            echo
+            cat cli.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-cli
+          path: |
+            cli-crashes
+            cli.md
+          if-no-files-found: ignore
