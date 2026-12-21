@@ -1,0 +1,163 @@
+name: audit-userspace log tools at scale A/B
+
+# ausearch / aureport / aulast and libauparse (AUSOURCE_FILE) on synthetic
+# logs: base and head built on the same runner with -O2 -g, compared with
+# Ubuntu's own audit 3.1.2.  With sanitize=true the builds use ASan+UBSan.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: linux-audit/audit-userspace@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: linux-audit/audit-userspace@master
+      plan:
+        description: "<scenario>:<sizes>;... (scenarios of scripts/audit-userspace/scale.sh)"
+        default: "rate:100 1000 10000 50000;size:100000 200000 400000 800000;orphan:100 1000 10000;uids:100 10000 100000;paths:10 100 1000;mixed:100000 400000"
+      cmds:
+        description: "command names to run (empty = all)"
+        default: ""
+      sanitize:
+        description: build with ASan+UBSan
+        type: boolean
+        default: false
+      ubuntu:
+        description: also run Ubuntu's audit 3.1.2
+        type: boolean
+        default: true
+      timeout:
+        description: seconds per command
+        default: "600"
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {test: .[0], sizes: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake libtool gawk time \
+            linux-libc-dev libcap-ng-dev
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            sudo apt-get install -y -q auditd libauparse-dev
+            sudo systemctl stop auditd || true
+          fi
+
+      - name: Build
+        run: |
+          if [ "${{ inputs.sanitize }}" = true ]; then
+            cflags="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+            ldflags="-fsanitize=address,undefined"
+          else
+            cflags="-O2 -g"
+            ldflags=""
+          fi
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && autoreconf -f --install > ../$side-autoreconf.log 2>&1 &&
+              CFLAGS="$cflags" LDFLAGS="$ldflags" ./configure --without-python3 \
+                --without-golang --with-libcap-ng=yes > ../$side-configure.log &&
+              make -j$(nproc) > ../$side-make.log 2>&1) || { tail -50 $side-make.log; exit 1; }
+            mkdir -p inst-$side/bin
+            for p in src/ausearch src/aureport tools/aulast/aulast; do
+              printf '#!/bin/sh\nexec %s "$@"\n' "$PWD/$side/$p" > inst-$side/bin/$(basename $p)
+              chmod +x inst-$side/bin/$(basename $p)
+            done
+            gcc $cflags $ldflags -I$side/auparse -I$side/lib \
+              scripts/audit-userspace/auparse-walk.c -o inst-$side/bin/auparse-walk \
+              -L$side/auparse/.libs -L$side/lib/.libs -lauparse -laudit \
+              -Wl,-rpath,$PWD/$side/auparse/.libs:$PWD/$side/lib/.libs
+            ldd inst-$side/bin/auparse-walk | grep -E 'auparse|audit'
+          done
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            mkdir -p inst-ubuntu/bin
+            ln -s /usr/sbin/ausearch /usr/sbin/aureport /usr/bin/aulast inst-ubuntu/bin/
+            gcc -O2 scripts/audit-userspace/auparse-walk.c -o inst-ubuntu/bin/auparse-walk -lauparse -laudit
+            dpkg -l auditd libauparse0t64 | tail -2
+          fi
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+
+      - name: Benchmark
+        env:
+          TEST: ${{ matrix.test }}
+          SIZES: ${{ matrix.sizes }}
+          CMDS: ${{ inputs.cmds }}
+          TIMEOUT: ${{ inputs.timeout }}
+          ASAN_OPTIONS: detect_leaks=0:exitcode=99
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          builds="base=$PWD/inst-base head=$PWD/inst-head"
+          [ "${{ inputs.ubuntu }}" = true ] && builds="$builds ubuntu=$PWD/inst-ubuntu"
+          mkdir work
+          {
+            echo "### $TEST (sanitize=${{ inputs.sanitize }})"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo
+            echo "| scenario | n | command | build | seconds | max RSS (MB) | exit | out lines | out md5 | stderr lines | sanitizer reports |"
+            echo "|---|---|---|---|---|---|---|---|---|---|---|"
+            BUILDS="$builds" WORK="$PWD/work" GEN="$PWD/scripts/audit-userspace/gen-log.py" \
+              bash scripts/audit-userspace/scale.sh "$TEST" $SIZES
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stderr samples
+        if: always()
+        run: |
+          mkdir -p samples
+          [ -d work/log ] || exit 0
+          for f in work/log/*.err; do
+            [ -s "$f" ] || continue
+            { echo "== $f ($(wc -l < "$f") lines)"; head -40 "$f"; } >> samples/stderr.txt
+          done
+          if [ -f samples/stderr.txt ]; then
+            {
+              echo
+              echo "<details><summary>stderr samples</summary>"
+              echo
+              echo '```'
+              head -c 30000 samples/stderr.txt
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.test }}
+          path: |
+            work/log
+            samples
+            results.md
+            *-make.log
+          retention-days: 7
