@@ -1,0 +1,138 @@
+name: libfuse test cases A/B
+
+# Chosen scripts of libfuse's own suite (test/cases), N times each, on a base
+# and a head built on the same runner. Extra case scripts of this repository
+# are copied into test/cases/examples/ of both trees first, so a new test can
+# be shown to fail on the base and pass on the head.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "upstream <owner/repo>"
+        default: libfuse/libfuse
+      base_ref:
+        description: base branch, tag or commit
+        default: master
+      head:
+        description: "candidate: <ref> of repo, or <owner/repo>@<ref>; empty: base only"
+        default: ""
+      cases:
+        description: extra case scripts of this repository, copied into test/cases/examples/
+        default: scripts/libfuse-cases/release-rename-race.sh
+      tests:
+        description: run-tests.py -t patterns
+        default: "examples/release-rename-race examples/release-unlink-race"
+      repeat:
+        description: runs of the selection per side
+        default: "20"
+      sanitize:
+        description: build both sides with clang and address+undefined sanitizers
+        type: boolean
+        default: false
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gcc g++ clang llvm \
+            liburing-dev libudev-dev python3-yaml fuse3
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          [ -z "$sym" ] || sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer
+
+      - name: Build
+        env:
+          REPO: ${{ inputs.repo }}
+          BASE_REF: ${{ inputs.base_ref }}
+          HEAD_SPEC: ${{ inputs.head }}
+          CASES: ${{ inputs.cases }}
+          SANITIZE: ${{ inputs.sanitize }}
+        run: |
+          umask 0022
+          fetch() {  # dir repo ref
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/$2.git" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            git -C "$1" log -1 --format="$1: $2@$3 %H %s"
+          }
+          build() {  # side
+            local opts=(--buildtype=debugoptimized -Dprefix="$PWD/install-$1") cc=gcc cxx=g++
+            if [ "$SANITIZE" = true ]; then
+              opts+=(-Db_sanitize=address,undefined -Db_lundef=false); cc=clang; cxx=clang++
+            fi
+            for c in $CASES; do cp "$c" "src-$1/test/cases/examples/"; chmod +x "src-$1/test/cases/examples/$(basename "$c")"; done
+            CC=$cc CXX=$cxx meson setup "build-$1" "src-$1" "${opts[@]}" > "build-$1.log" 2>&1 ||
+              { tail -40 "build-$1.log"; return 1; }
+            ninja -C "build-$1" >> "build-$1.log" 2>&1 || { tail -40 "build-$1.log"; return 1; }
+            sudo env PATH="$PATH" ninja -C "build-$1" install >> "build-$1.log" 2>&1
+            sudo chmod 4755 "install-$1/bin/fusermount3"
+            echo "$1" >> sides.txt
+          }
+          : > sides.txt
+          fetch src-base "$REPO" "$BASE_REF"
+          build base
+          if [ -n "$HEAD_SPEC" ]; then
+            case $HEAD_SPEC in
+            *@*) fetch src-head "${HEAD_SPEC%@*}" "${HEAD_SPEC#*@}" ;;
+            *) fetch src-head "$REPO" "$HEAD_SPEC" ;;
+            esac
+            build head
+          fi
+          mkdir -p work
+          src-base/test/ci/prepare-runner.sh "$PWD/work"
+
+      - name: Run
+        env:
+          TESTS: ${{ inputs.tests }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          umask 0022
+          sel=()
+          for t in $TESTS; do sel+=(-t "$t"); done
+          {
+            echo "### libfuse test cases, $REPEAT runs per side"
+            echo
+            for s in $(cat sides.txt); do git -C src-$s log -1 --format="$s: %h %s  "; done
+            echo "tests: $TESTS; sanitizers: ${{ inputs.sanitize }}"
+            echo
+            echo "| side | test | PASS | FAIL | SKIP |"
+            echo "|---|---|---|---|---|"
+          } > results.md
+          for s in $(cat sides.txt); do
+            rc=0
+            env FUSE_TEST_CI_BUILD=1 FUSE_TEST_INSTALL_PREFIX="$PWD/install-$s" \
+              python3 src-$s/test/run-tests.py --build-dir "build-$s" --setuid-helpers \
+                "${sel[@]}" --repeat "$REPEAT" -j 1 --run-dir "$PWD/work/run-$s" --print-err \
+                > "run-$s.log" 2>&1 || rc=$?
+            for t in $TESTS; do
+              p=$(grep -cE "^PASS +$t( |$)" "run-$s.log" || true)
+              f=$(grep -cE "^FAIL +$t( |$)" "run-$s.log" || true)
+              k=$(grep -cE "^SKIP +$t( |$)" "run-$s.log" || true)
+              echo "| $s | $t | $p | $f | $k |" >> results.md
+            done
+            {
+              echo
+              echo "<details><summary>$s: run-tests.py exit $rc, last lines</summary>"
+              echo
+              echo '```'
+              tail -60 "run-$s.log"
+              echo '```'
+              echo "</details>"
+            } >> details.md
+          done
+          cat results.md details.md | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libfuse-case-ab
+          path: |
+            results.md
+            run-*.log
+            work/run-*/
