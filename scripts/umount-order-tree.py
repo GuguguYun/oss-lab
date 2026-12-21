@@ -10,8 +10,9 @@ the peers), slave mounts, moved mounts and the ext2 on <loopdev> bound to
 several places.  Random umounts in between make the kernel reuse mount IDs,
 so the children of a mount are not listed in ID order in mountinfo.
 
-Writes tree.json (statistics), tree.env (scenario targets for the shell)
-and tree-row.txt (the start of the summary row) to <outdir>.
+Writes tree.json (statistics), tree.env (scenario targets for the shell),
+tree-row.txt (the start of the summary row) and tree.sig (the tree without
+mount IDs, equal for two builds with the same seed) to <outdir>.
 """
 import ctypes
 import json
@@ -57,7 +58,8 @@ def count_mounts():
 
 
 class Ent:
-    __slots__ = ("id", "parent", "devno", "target", "opt", "pos")
+    __slots__ = ("id", "parent", "devno", "target", "opt", "fstype",
+                 "source", "pos")
 
 
 def mountinfo():
@@ -69,7 +71,9 @@ def mountinfo():
             e.id, e.parent, e.devno = int(a[0]), int(a[1]), a[2]
             e.target = re.sub(r"\\([0-7]{3})",
                               lambda m: chr(int(m.group(1), 8)), a[4])
-            e.opt = a[6:a.index("-", 6)]
+            sep = a.index("-", 6)
+            e.opt = a[6:sep]
+            e.fstype, e.source = a[sep + 1], a[sep + 2]
             e.pos = pos
             ents.append(e)
     return ents
@@ -351,6 +355,17 @@ class Gen:
         self.fixed(self.ext2[2], f"{self.base}/plain/b", None, MS_BIND)
         self.fixed("tmpfs", self.fixed_dir(f"{self.base}/plain/b", "e"), "tmpfs")
 
+    def last_ext2(self):
+        """the ext2 once more after the random operations, with nothing
+        over it: "umount --all-targets <loopdev>" fails with EINVAL when
+        the last ext2 in mountinfo is overmounted"""
+        d = self.fixed_dir(self.base, "ext2top")
+        self.fixed(self.loopdev, d, "ext2")
+        self.ext2.append(d)
+        c = self.fixed_dir(d, "k")
+        self.fixed("tmpfs", c, "tmpfs")
+        self.fixed("tmpfs", c, "tmpfs")
+
     def run(self, ops):
         cap = max(3 * ops, 3000)
         self.setup()
@@ -379,7 +394,8 @@ class Gen:
         t = Tree(self.base)
         if prev:
             self.propagated += max(0, len(t.ents) - prev)
-        return t
+        self.last_ext2()
+        return Tree(self.base)
 
 
 def tree_stats(g, t, ext2_devno):
@@ -477,6 +493,24 @@ def scenario_targets(t, base):
             "c_subtree": c_sub}
 
 
+def signature(t, base, loopdev):
+    """the tree in table order with parents as positions, without mount and
+    peer group IDs"""
+    index = {e.id: i for i, e in enumerate(t.mounts)}
+    groups = {}
+    lines = []
+    for e in t.mounts:
+        opt = []
+        for o in e.opt:
+            k, _, v = o.partition(":")
+            opt.append(f"{k}:{groups.setdefault(v, len(groups))}" if v else o)
+        src = e.source.replace(loopdev, "<loop>").replace(base, "<root>")
+        lines.append(f"{index.get(e.parent, -1)} "
+                     f"{e.target.replace(base, '<root>', 1)} {e.fstype} "
+                     f"{src} {' '.join(opt)}\n")
+    return "".join(lines)
+
+
 def main():
     base, seed, ops, loopdev, outdir = sys.argv[1:6]
     g = Gen(base, int(seed), loopdev)
@@ -488,6 +522,8 @@ def main():
 
     with open(os.path.join(outdir, "tree.json"), "w") as f:
         json.dump(st, f, indent=1, sort_keys=True)
+    with open(os.path.join(outdir, "tree.sig"), "w") as f:
+        f.write(signature(t, base, loopdev))
     with open(os.path.join(outdir, "tree.env"), "w") as f:
         f.write(f"B_DIR={shlex.quote(st['b_dir'])}\n")
         f.write(f"C_TGT={shlex.quote(st['c_target'])}\n")

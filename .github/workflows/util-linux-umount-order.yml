@@ -26,7 +26,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex strace
 
       - name: Build baseline and candidate
         run: |
