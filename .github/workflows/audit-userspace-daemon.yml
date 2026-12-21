@@ -143,7 +143,8 @@ jobs:
           mkdir -p out
           cp results.md probe.md out/ 2>/dev/null || true
           cp -r /mnt/aw/log /mnt/aw/asan out/ 2>/dev/null || true
-          sudo journalctl -t auditd -t augenrules --no-pager -o short-monotonic > out/journal-auditd.txt 2>&1 || true
+          sudo cp -r /mnt/ad out/ad-conf 2>/dev/null && sudo find out/ad-conf -name 'audit.log*' -delete; sudo chown -R "$(id -u)" out || true
+          sudo journalctl -t auditd -t augenrules -t auditctl -t audisp-af_unix -t audisp-syslog -t audisp-filter --no-pager -o short-monotonic > out/journal-auditd.txt 2>&1 || true
           {
             echo
             echo "<details><summary>sanitizer reports</summary>"

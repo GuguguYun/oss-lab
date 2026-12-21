@@ -27,15 +27,16 @@ rules_test() {
 		;;
 	esac
 	for n in "$@"; do
-		python3 "$S/daemon-rules.py" "$kind" "$n" "$WORK/tree" > "$WORK/rules-$kind-$n"
+		# -c: keep going after a failed rule (duplicates); it only works inside the file
+		{ echo "-c"; python3 "$S/daemon-rules.py" "$kind" "$n" "$WORK/tree"; } > "$WORK/rules-$kind-$n"
 		for b in $(builds); do
 			p=$(prefix "$b")
 			actl=$p/sbin/auditctl
 			audit_reset "$actl"
 			tag=rules-$kind-$n-$b
 
-			run "$tag-load" "$TMO" "$actl" -c -R "$WORK/rules-$kind-$n"
-			row "rules-$kind" "$n" "$b" "-R" "$(grep -c 'error in line' "$WORK/log/$tag-load.err") line errors"
+			run "$tag-load" "$TMO" "$actl" -R "$WORK/rules-$kind-$n"
+			row "rules-$kind" "$n" "$b" "-R" "$(journalctl -t auditctl --since "-$(awk '{ print int($1) + 5 }' <<< "$T_WALL")s" --no-pager -q 2>/dev/null | grep -c 'error in line') line errors (syslog)"
 
 			run "$tag-list" "$TMO" "$actl" -l
 			cnt=$(grep -vc '^No rules' "$WORK/log/$tag-list.out")
@@ -123,7 +124,7 @@ print('-w /etc/passwd -p wa -k after')" > "$f"
 			run "$tag" 60 "$p/sbin/auditctl" -R "$f"
 			cnt=$("$p/sbin/auditctl" -l 2>/dev/null | grep -vc '^No rules')
 			row longline "$(head -1 "$f" | wc -c)" "$b" "$(basename "$f")" \
-				"$cnt rules; $(head -c 150 "$WORK/log/$tag.err" | tr '\n|' '  ')"
+				"$cnt rules; syslog: $(journalctl -t auditctl -n 2 --no-pager -q -o cat 2>/dev/null | tr '\n|' '  ' | head -c 200)"
 			audit_reset "$p/sbin/auditctl"
 		done
 	done
@@ -144,7 +145,7 @@ auditd_test() {
 			actl=$p/sbin/auditctl
 			audit_reset "$actl"
 			tag=auditd-$np-$b
-			d=$WORK/ad-$tag
+			d=$ADROOT/ad-$tag
 			write_auditd_conf "$d"
 			if ! start_auditd "$b" "$d"; then
 				echo "| auditd | $np | $b | start | - | - | - | - | - | - | - | did not start |"

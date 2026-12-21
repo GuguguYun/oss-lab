@@ -6,6 +6,9 @@
 
 S=${S:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}
 mkdir -p "$WORK/log" "$WORK/asan"
+# auditd refuses log directories with a non-root owner anywhere in the path
+ADROOT=${ADROOT:-/mnt/ad}
+mkdir -p "$ADROOT" && chown root:root "$ADROOT" && chmod 0755 "$ADROOT"
 
 # prefix <build>: print the install prefix of a build
 prefix() {
@@ -88,8 +91,8 @@ write_auditd_conf() {
 	log_format = ${LOGFMT:-ENRICHED}
 	flush = ${FLUSH:-INCREMENTAL_ASYNC}
 	freq = ${FREQ:-50}
-	max_log_file = ${MLF:-8}
-	num_logs = ${NLOGS:-5}
+	max_log_file = ${MLF:-200}
+	num_logs = ${NLOGS:-50}
 	priority_boost = 4
 	name_format = NONE
 	max_log_file_action = ${MLFA:-ROTATE}
