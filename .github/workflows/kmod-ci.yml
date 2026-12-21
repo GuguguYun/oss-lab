@@ -1,0 +1,139 @@
+name: kmod CI
+
+# The build/test jobs of kmod .github/workflows/main.yml (prebuilt
+# ghcr.io/kmod-project/kmod-ci images, matrix from .github/ci-matrix.json of
+# the checked out ref) plus clang-format and Signed-off-by against upstream
+# master, run on demand for any repo@ref.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: kmod-project/kmod
+      ref:
+        description: branch, tag or commit
+        default: master
+      upstream:
+        description: upstream <owner/repo>@<branch> for the lint base
+        default: kmod-project/kmod@master
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  KDIR: 'any'
+
+jobs:
+  prep:
+    runs-on: ubuntu-26.04
+    outputs:
+      matrix: ${{ steps.vars.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          sparse-checkout: .github/ci-matrix.json
+          sparse-checkout-cone-mode: false
+      - id: vars
+        run: |
+          echo "matrix=$(jq -c '[.[] as $img | $img["build-variants"][] | {os: $img.tag} + .]' .github/ci-matrix.json)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prep
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    container:
+      image: ghcr.io/kmod-project/kmod-ci:${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 2
+      - run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git log -1 --format='%H %s'
+      - name: configure
+        run: |
+          do_setup() {
+            setup_options="${{ matrix.meson_setup }}"
+            if [[ "$2" == "32" ]]; then
+              setup_options="$setup_options -Dzstd=disabled -Dxz=disabled -Dzlib=disabled -Dopenssl=disabled -Dmbedtls=disabled"
+              setup_options="$setup_options -Db_sanitize=none"
+            fi
+            [[ -n "${{ matrix.linker }}" ]] && export CC_LD="${{ matrix.linker }}"
+            meson setup --native-file build-dev.ini $setup_options "$1"
+          }
+          source .github/functions.sh
+          for_each_config "${{ matrix.only_compiler }}" "${{ matrix.only_bits }}" "${{ matrix.custom }}" do_setup
+      - name: build
+        run: |
+          do_build() { meson compile -C "$1"; }
+          source .github/functions.sh
+          for_each_config "${{ matrix.only_compiler }}" "${{ matrix.only_bits }}" "${{ matrix.custom }}" do_build
+      - name: test
+        run: |
+          do_test() {
+            unset MAKEFLAGS
+            if [[ -n "${{ matrix.skip_test }}" && "${{ matrix.skip_test }}" == "$2" ]]; then
+              echo "::notice::Skipping tests"
+              return 0
+            fi
+            if [[ -n "${{ matrix.modules_makeflags }}" ]]; then
+              export MAKEFLAGS="${{ matrix.modules_makeflags }}"
+            fi
+            meson test -C "$1" || meson test -C "$1" --verbose
+          }
+          source .github/functions.sh
+          for_each_config "${{ matrix.only_compiler }}" "${{ matrix.only_bits }}" "${{ matrix.custom }}" do_test
+      - name: install
+        run: |
+          do_install() { DESTDIR=$PWD/inst meson install -C "$1"; }
+          source .github/functions.sh
+          for_each_config "${{ matrix.only_compiler }}" "${{ matrix.only_bits }}" "${{ matrix.custom }}" do_install
+      - name: distcheck
+        run: |
+          do_distcheck() {
+            if [[ "$2" == "32" ]]; then
+              return 0
+            fi
+            meson dist -C "$1"
+          }
+          source .github/functions.sh
+          for_each_config "${{ matrix.only_compiler }}" "${{ matrix.only_bits }}" "${{ matrix.custom }}" do_distcheck
+
+  lint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Base commit
+        id: base
+        run: |
+          up="${{ inputs.upstream }}"
+          git fetch -q "https://github.com/${up%@*}.git" "${up#*@}"
+          base=$(git merge-base FETCH_HEAD HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          git log --oneline "$base..HEAD"
+      - name: Signed-off-by
+        run: scripts/check-signed-off-by.sh "${{ steps.base.outputs.base }}" "$(git rev-parse HEAD)"
+      - name: Clang-format
+        uses: yshui/git-clang-format-lint@0758f498e508097267c3f4d0827b2fefeb25cc9d # v1.18
+        with:
+          base: ${{ steps.base.outputs.base }}
+      - name: Codespell
+        uses: codespell-project/actions-codespell@8f01853be192eb0f849a5c7d721450e7a467c579 # v2.2
+        with:
+          ignore_words_file: .codespellignore
