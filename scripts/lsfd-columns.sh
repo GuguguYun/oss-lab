@@ -37,3 +37,11 @@ for c in "${bad[@]}"; do
 	echo '```'
 	echo
 done
+
+echo "### bpf-link files"
+echo
+echo '```'
+"$lsfd" -o PID,FD,BPF-LINK.ID,BPF-LINK.TYPE,BPF-LINK.TYPE.RAW,BPF-LINK.PROG-ID,NAME \
+	-Q 'AINODECLASS == "bpf-link"' 2>&1 | head -40
+echo "exit: ${PIPESTATUS[0]}"
+echo '```'
