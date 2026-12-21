@@ -1,0 +1,129 @@
+name: mcp-go race stress
+
+# Repeats the mcp-go test suite under -race, one job per package, to catch
+# flaky tests, data races, panics and hangs. Each job's summary lists the
+# failing tests (with how many of the runs failed), data race reports and
+# panics; the full log is uploaded as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: mark3labs/mcp-go
+      ref:
+        description: branch, tag or commit
+        default: main
+      pkgs:
+        description: "packages to run (go list pattern, space separated)"
+        default: "./..."
+      count:
+        description: "-count"
+        default: "20"
+      run:
+        description: "-run regex (empty = all tests)"
+        default: ""
+      cpu:
+        description: "-cpu list (empty = default)"
+        default: ""
+      timeout:
+        description: "go test -timeout"
+        default: "50m"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      pkgs: ${{ steps.list.outputs.pkgs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: list
+        env:
+          PKGS: ${{ inputs.pkgs }}
+        run: |
+          # shellcheck disable=SC2086
+          pkgs=$(go list $PKGS | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+          echo "\`${{ inputs.repo }}\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "$pkgs" | jq -r '.[]' | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+
+  race:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        pkg: ${{ fromJSON(needs.plan.outputs.pkgs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: go test -race
+        id: test
+        env:
+          PKG: ${{ matrix.pkg }}
+          COUNT: ${{ inputs.count }}
+          RUN: ${{ inputs.run }}
+          CPU: ${{ inputs.cpu }}
+          TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          go test -race -c -o /tmp/pkg.test "$PKG" || { echo "build failed" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          [ -x /tmp/pkg.test ] || { echo "\`$PKG\`: no test files" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          args=(-count="$COUNT" -timeout="$TIMEOUT")
+          [ -n "$RUN" ] && args+=(-run="$RUN")
+          [ -n "$CPU" ] && args+=(-cpu="$CPU")
+          start=$(date +%s)
+          set +e
+          go test -race "${args[@]}" "$PKG" > /tmp/test.log 2>&1
+          rc=$?
+          set -e
+          end=$(date +%s)
+          {
+            echo "### \`$PKG\` @ \`$(git rev-parse HEAD)\`"
+            echo "count=$COUNT run='${RUN}' cpu='${CPU}' exit=$rc wall=$((end - start))s"
+            echo
+            echo "failing tests (name: failed runs):"
+            echo '```'
+            grep -E '^\s*--- FAIL: ' /tmp/test.log | sed -E 's/^\s*--- FAIL: ([^ ]+).*/\1/' | sort | uniq -c | sort -rn || true
+            echo '```'
+            echo "data races: $(grep -c 'WARNING: DATA RACE' /tmp/test.log || true)"
+            echo "panics: $(grep -cE '^panic:' /tmp/test.log || true)"
+            echo "timeouts: $(grep -c 'test timed out after' /tmp/test.log || true)"
+            echo
+            echo "first problem (60 lines):"
+            echo '```'
+            grep -nE 'WARNING: DATA RACE|^panic:|test timed out|--- FAIL' /tmp/test.log | head -1 | cut -d: -f1 | {
+              read -r line || exit 0
+              sed -n "$((line > 5 ? line - 5 : 1)),$((line + 55))p" /tmp/test.log
+            } || true
+            echo '```'
+            echo
+            echo "tail:"
+            echo '```'
+            tail -5 /tmp/test.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          name=$(echo "$PKG" | tr '/.' '__')
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: log-${{ steps.test.outputs.name || strategy.job-index }}
+          path: /tmp/test.log
+          if-no-files-found: ignore

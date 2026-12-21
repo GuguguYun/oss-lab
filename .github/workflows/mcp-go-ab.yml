@@ -1,0 +1,106 @@
+name: mcp-go A/B probe
+
+# Runs the same experiment test against two refs of mcp-go on one machine.
+# The experiment lives in this repo under `overlay` (a directory that mirrors
+# the mcp-go tree, e.g. mcp-go-overlay/leak/server/leak_probe_test.go) and is
+# copied into both checkouts before `go test`. Lines the test prints that
+# start with RESULT go into the job summary; full logs are artifacts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: mark3labs/mcp-go
+      base_ref:
+        description: "base branch/commit (empty = only run head)"
+        default: main
+      head_ref:
+        description: head branch/commit
+        default: main
+      overlay:
+        description: "overlay directory in oss-lab (empty = none)"
+        default: ""
+      pkg:
+        description: package
+        default: ./server
+      run:
+        description: "-run regex"
+        default: "."
+      count:
+        description: "-count"
+        default: "1"
+      args:
+        description: "extra go test args (e.g. -race, -bench=. -benchtime=3x)"
+        default: ""
+      timeout:
+        description: "go test -timeout"
+        default: "40m"
+
+permissions:
+  contents: read
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - uses: actions/checkout@v4
+        if: inputs.base_ref != ''
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: head/go.mod
+          cache-dependency-path: head/go.sum
+      - name: run
+        env:
+          OVERLAY: ${{ inputs.overlay }}
+          PKG: ${{ inputs.pkg }}
+          RUN: ${{ inputs.run }}
+          COUNT: ${{ inputs.count }}
+          ARGS: ${{ inputs.args }}
+          TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          {
+            echo "nproc=$(nproc) $(go version)"
+            echo "pkg=$PKG run='$RUN' count=$COUNT args='$ARGS' overlay='$OVERLAY'"
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          for side in base head; do
+            [ -d "$side" ] || continue
+            if [ -n "$OVERLAY" ]; then
+              cp -rv "lab/$OVERLAY/." "$side/"
+            fi
+            sha=$(git -C "$side" rev-parse HEAD)
+            set +e
+            # shellcheck disable=SC2086
+            (cd "$side" && go test -v -count="$COUNT" -timeout="$TIMEOUT" -run "$RUN" $ARGS "$PKG") > "/tmp/$side.log" 2>&1
+            rc=$?
+            set -e
+            [ $rc -ne 0 ] && status=1
+            {
+              echo
+              echo "### $side \`$sha\` exit=$rc"
+              echo '```'
+              grep -E 'RESULT|^(--- FAIL|FAIL|ok|panic:)|WARNING: DATA RACE|^Benchmark' "/tmp/$side.log" | head -200 || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: /tmp/*.log
+          if-no-files-found: ignore

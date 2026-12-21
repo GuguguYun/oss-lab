@@ -1,0 +1,144 @@
+name: mcp-go CI
+
+# The checks mark3labs/mcp-go runs on a pull request, run on demand for any
+# repo@ref (fork workflows are not triggered):
+#   ci.yml            -> test, test-otel, verify-codegen
+#   golangci-lint.yml -> lint (.), lint (otel)
+#   conformance.yml   -> server
+# Steps are copied as they are upstream; only the checkout takes repo/ref and
+# each job records the tested commit in the job summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: mark3labs/mcp-go
+      ref:
+        description: branch, tag or commit
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+      - run: go test ./... -race
+
+  test-otel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "otel/go.mod"
+      - run: go test ./... -race
+        working-directory: otel
+
+  verify-codegen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: "go.mod"
+      - name: Run code generation
+        run: go generate ./...
+      - name: Check for uncommitted changes
+        run: |
+          if [[ -n $(git status --porcelain) ]]; then
+            echo "Error: Generated code is not up to date. Please run 'go generate ./...' and commit the changes."
+            git status
+            git diff
+            exit 1
+          fi
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ['.', 'otel']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\` (module ${{ matrix.module }})" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: v2.8
+          working-directory: ${{ matrix.module }}
+
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test conformance checker
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: Start conformance fixture server
+        run: |
+          go run ./examples/conformance > /tmp/mcp-conformance-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3000/health >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              cat /tmp/mcp-conformance-server.log
+              exit 1
+            fi
+            sleep 1
+          done
+          python3 scripts/check_conformance.py \
+            --url http://127.0.0.1:3000/mcp \
+            --baseline conformance/server/expected-failures.yml
