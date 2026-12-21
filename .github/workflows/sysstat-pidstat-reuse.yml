@@ -60,6 +60,28 @@ jobs:
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Symbolize the first baseline ASan report
+        if: always()
+        run: |
+          {
+            echo
+            echo "#### First baseline ASan report, symbolized with addr2line"
+            echo
+            echo '```'
+            awk '/^== base run 1/ { on = 1; next } /^== / { on = 0 } on' details.txt \
+              | grep -E 'ERROR: AddressSanitizer|^(READ|WRITE) of|is located|^freed by|^previously allocated|pidstat\+0x' \
+              | while IFS= read -r line; do
+                  off=$(echo "$line" | grep -o 'pidstat+0x[0-9a-f]*' | cut -d+ -f2)
+                  if [ -n "$off" ]; then
+                    printf '%s  %s\n' "$(echo "$line" | awk '{ print $1 }')" \
+                      "$(addr2line -f -i -p -e base/pidstat $(printf '0x%x' $((off - 1))) | sed "s|$PWD/||g" | tr '\n' ' ')"
+                  else
+                    echo "$line"
+                  fi
+                done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
