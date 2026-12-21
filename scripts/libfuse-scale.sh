@@ -97,7 +97,7 @@ start_fs()
 	fi
 	case $b in
 	*asan*)
-		env=(ASAN_OPTIONS="log_path=$SAN/$tag,detect_leaks=1"
+		env=(ASAN_OPTIONS="log_path=$SAN/$tag,detect_leaks=1,handle_abort=1"
 		     UBSAN_OPTIONS="print_stacktrace=1,log_path=$SAN/$tag"
 		     LSAN_OPTIONS="suppressions=${LSAN_SUPP:-/dev/null}") ;;
 	distro)
@@ -398,6 +398,15 @@ fsstress)
 						[ $RC = 0 ] || cmp="rc $RC $cmp"
 					fi
 					stop_fs
+					# a crashed daemon can take the runner with it: its log
+					# goes to the job log too, not only to the artifact
+					if [ "$EXIT" != 0 ]; then
+						echo "== $tag: daemon exit $EXIT, log tail" >&2
+						tail -40 "$LOG/$tag.daemon" >&2
+						for f in "$SAN/$tag".*; do
+							[ -e "$f" ] && { echo "== $f" >&2; head -80 "$f" >&2; }
+						done
+					fi
 					echo "| fsstress | $po | $FS | $b | $mode | $seed | $t | $rc | $cmp | $HWM | $EXIT | $(sanitizer "$tag") |"
 				done
 			done
