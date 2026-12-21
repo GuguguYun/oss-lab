@@ -1,0 +1,214 @@
+name: libfuse at scale
+
+# Example filesystems of libfuse (passthrough, passthrough_fh, passthrough_ll,
+# passthrough_hp, null) under large directories, deep paths, rename/unlink
+# storms, fsstress and fio. One job per scenario and filesystem; every job
+# builds all sides on its own runner, so the columns of one table come from
+# one machine:
+#   rel     <repo>@<base_ref>, gcc, buildtype=release
+#   asan    <repo>@<base_ref>, clang, address+undefined sanitizers
+#   distro  the examples of the upstream tag that matches Ubuntu's libfuse3-3,
+#           run against Ubuntu's own libfuse3.so.3
+#   head-rel / head-asan  as rel / asan for <head>, when given
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "upstream <owner/repo>"
+        default: libfuse/libfuse
+      base_ref:
+        description: base branch, tag or commit
+        default: master
+      head:
+        description: "optional candidate: <ref> of repo, or <owner/repo>@<ref>; empty: not built"
+        default: ""
+      scenarios:
+        description: "bigdir deep rename fsstress fio"
+        default: "bigdir deep rename fsstress fio"
+      fs:
+        description: example filesystems (null is added to fio by itself)
+        default: "passthrough passthrough_fh passthrough_ll passthrough_hp"
+      sizes:
+        description: "<scenario>=<sizes>;...  (bigdir files, deep depth, rename/fsstress procs:ops, fio numjobs)"
+        default: "bigdir=10000 100000 300000;deep=100 1000 4000;rename=16:3000;fsstress=16:20000;fio=16"
+      modes:
+        description: "daemon thread modes for rename/fsstress/fio: default clone_fd max_threads=<n> single"
+        default: "default clone_fd max_threads=2 max_threads=64"
+      seeds:
+        description: seeds for rename and fsstress
+        default: "1 2"
+      timeout:
+        description: seconds per timed command; a larger size is skipped after a timeout
+        default: "600"
+      builds:
+        description: "sides to run: rel asan distro (head-rel head-asan are added when head is set)"
+        default: "rel asan distro"
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          SCEN: ${{ inputs.scenarios }}
+          FS: ${{ inputs.fs }}
+          SIZES: ${{ inputs.sizes }}
+        run: |
+          for s in $SCEN; do
+            sizes=$(printf '%s\n' "$SIZES" | tr ';' '\n' | sed -n "s/^ *$s=//p")
+            fss="$FS"
+            [ "$s" = fio ] && fss="$fss null"
+            for f in $fss; do
+              jq -nc --arg s "$s" --arg f "$f" --arg z "$sizes" '{scenario: $s, fs: $f, sizes: $z}'
+            done
+          done | jq -sc . > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  run:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.scenario }} ${{ matrix.fs }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gcc g++ clang llvm \
+            liburing-dev libudev-dev fuse3 libfuse3-3 fio jq time
+          if [ "${{ matrix.scenario }}" = fsstress ]; then
+            sudo apt-get install -y -q xfslibs-dev uuid-dev libtool-bin automake libacl1-dev \
+              libaio-dev libgdbm-dev gawk libcap-dev attr acl
+          fi
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          [ -z "$sym" ] || sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer
+
+      - name: Build
+        env:
+          REPO: ${{ inputs.repo }}
+          BASE_REF: ${{ inputs.base_ref }}
+          HEAD_SPEC: ${{ inputs.head }}
+          WANT: ${{ inputs.builds }}
+        run: |
+          fetch() {  # dir repo ref
+            git init -q "$1"
+            git -C "$1" fetch -q --depth 1 "https://github.com/$2.git" "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+            git -C "$1" log -1 --format="$1: $2@$3 %H %s"
+          }
+          build() {  # name src cc buildtype [sanitizers]
+            local cxx=g++ opts=(--buildtype="$4" -Dtests=false)
+            [ "$3" = clang ] && cxx=clang++
+            [ -z "${5:-}" ] || opts+=(-Db_sanitize="$5" -Db_lundef=false)
+            CC=$3 CXX=$cxx meson setup "build-$1" "$2" "${opts[@]}" > "build-$1.log" 2>&1 ||
+              { tail -40 "build-$1.log"; return 1; }
+            ninja -C "build-$1" >> "build-$1.log" 2>&1 || { tail -40 "build-$1.log"; return 1; }
+            ls build-$1/example/passthrough build-$1/example/passthrough_hp > /dev/null
+            echo "$1=$PWD/build-$1" >> builds.txt
+          }
+          : > builds.txt
+          fetch src-base "$REPO" "$BASE_REF"
+          for w in $WANT; do
+            case $w in
+            rel) build rel src-base gcc release ;;
+            asan) build asan src-base clang debugoptimized address,undefined ;;
+            distro)
+              v=$(dpkg-query -W -f='${Version}' libfuse3-3)
+              tag=fuse-${v%%-*}
+              echo "Ubuntu libfuse3-3 $v -> upstream tag $tag"
+              echo "$v $tag" > distro-version.txt
+              fetch src-distro libfuse/libfuse "$tag"
+              build distro src-distro gcc release ;;
+            esac
+          done
+          if [ -n "$HEAD_SPEC" ]; then
+            case $HEAD_SPEC in
+            *@*) fetch src-head "${HEAD_SPEC%@*}" "${HEAD_SPEC#*@}" ;;
+            *) fetch src-head "$REPO" "$HEAD_SPEC" ;;
+            esac
+            build head-rel src-head gcc release
+            build head-asan src-head clang debugoptimized address,undefined
+          fi
+          cat builds.txt
+
+      - name: Build fsstress
+        if: matrix.scenario == 'fsstress'
+        run: |
+          git clone -q --depth 1 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git xfstests ||
+            git clone -q --depth 1 https://github.com/kdave/xfstests.git xfstests
+          git -C xfstests log -1 --format='xfstests %H %s'
+          make -C xfstests -j"$(nproc)" > xfstests-build.log 2>&1 || { tail -40 xfstests-build.log; exit 1; }
+          ls -l xfstests/ltp/fsstress
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          df -h / /tmp
+          ulimit -n
+          cat /sys/module/fuse/parameters/* 2>/dev/null | head
+          dpkg-query -W libfuse3-3 fuse3
+
+      - name: Run
+        env:
+          SCEN: ${{ matrix.scenario }}
+          FSNAME: ${{ matrix.fs }}
+          SIZES: ${{ matrix.sizes }}
+          MODES: ${{ inputs.modes }}
+          SEEDS: ${{ inputs.seeds }}
+          TIMEOUT: ${{ inputs.timeout }}
+        run: |
+          {
+            echo "### $SCEN, $FSNAME"
+            echo
+            for d in src-base src-distro src-head; do
+              if [ -d $d ]; then git -C $d log -1 --format="$d: %h %s  "; fi
+            done
+            [ -f distro-version.txt ] && echo "distro: Ubuntu libfuse3-3 $(cat distro-version.txt), examples of that tag on Ubuntu's library  "
+            echo "runner: $(nproc) CPUs, $(free -g | awk '/Mem:/ {print $2}') GB, kernel $(uname -r); backing: tmpfs; daemons run as root"
+            echo
+            sudo env BUILDS="$(tr '\n' ' ' < builds.txt)" WORK=/srv/lf TIMEOUT="$TIMEOUT" MODES="$MODES" \
+              SEEDS="$SEEDS" SCRIPTS="$PWD/scripts" FSSTRESS="$PWD/xfstests/ltp/fsstress" \
+              LSAN_SUPP="$PWD/src-base/test/lsan_suppress.txt" PATH="$PATH" \
+              bash scripts/libfuse-scale.sh "$SCEN" "$FSNAME" $SIZES
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sanitizer reports
+        if: always()
+        run: |
+          sudo mkdir -p /srv/lf/log /srv/lf/sanitizer
+          sudo chown -R "$(id -u)" /srv/lf/log /srv/lf/sanitizer
+          mkdir -p out
+          cp -r /srv/lf/sanitizer out/ 2>/dev/null || true
+          (cd /srv/lf && tar czf "$GITHUB_WORKSPACE/out/log.tgz" log) || true
+          cp results.md builds.txt out/ 2>/dev/null || true
+          n=$(ls out/sanitizer 2>/dev/null | wc -l)
+          echo "sanitizer report files: $n"
+          if [ "$n" != 0 ]; then
+            {
+              echo
+              echo "<details><summary>sanitizer reports ($n files)</summary>"
+              echo
+              echo '```'
+              for f in out/sanitizer/*; do echo "== $f"; head -60 "$f"; done | head -c 60000
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libfuse-scale-${{ matrix.scenario }}-${{ matrix.fs }}
+          path: out/
