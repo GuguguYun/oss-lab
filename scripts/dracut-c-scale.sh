@@ -208,6 +208,47 @@ ldd_real() {
         done
 }
 
+# backtrace of the ldd run and the real ELF files that make dracut-install abort on their own
+ldd_diag() {
+        local f ec b d i n
+        command -v gdb > /dev/null || sudo apt-get install -y -q gdb > /dev/null 2>&1
+        find /usr/bin /usr/sbin -maxdepth 1 \( -type f -o -type l \) > "$W/ldd-files"
+        find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name '*.so*' \( -type f -o -type l \) >> "$W/ldd-files"
+        n=$(wc -l < "$W/ldd-files")
+        for kv in $(builds); do
+                b=${kv%%=*} d=${kv#*=}
+                case $b in asan*) continue ;; esac
+                gdb -q -batch -ex 'set startup-with-shell off' -ex run -ex bt --args "$d/dracut-install" -n -l -a '/usr/bin/*' '/usr/sbin/*' '/usr/lib/x86_64-linux-gnu/*.so*' > "$W/log/gdb-all-$b.txt" 2>&1 < /dev/null
+                note "gdb, ldd-dry of all files, $b:"
+                grep -E '^#[0-9]+ |exited|signal' "$W/log/gdb-all-$b.txt" | head -14 | sed 's/^/    /' >> "$W/notes.md"
+                : > "$W/ldd-abort-$b"
+                while read -r f; do
+                        timeout -k 5 30 "$d/dracut-install" -n -l -a "$f" > /dev/null 2> "$W/log/one.err" < /dev/null
+                        ec=$?
+                        if [ $ec -ge 124 ] || grep -qE 'overflow|AddressSanitizer|runtime error' "$W/log/one.err"; then
+                                echo "$ec $f" >> "$W/ldd-abort-$b"
+                        fi
+                done < "$W/ldd-files"
+                echo "| $TEST | $n | one-by-one | $b | - | - | - | $(wc -l < "$W/ldd-abort-$b") | - | - |"
+                note "one by one, $b: $(wc -l < "$W/ldd-abort-$b") of $n files abort or crash; first: $(head -10 "$W/ldd-abort-$b" | tr '\n' ';')"
+        done
+        i=0
+        cat "$W"/ldd-abort-* 2> /dev/null | awk '{print $2}' | LC_ALL=C sort -u | head -5 | while read -r f; do
+                i=$((i + 1))
+                note "file $i: $f: $(readelf -d "$f" 2> /dev/null | grep -oE '\((RPATH|RUNPATH)\).*' | tr '\n' ' ')"
+                for kv in $(builds); do
+                        b=${kv%%=*} d=${kv#*=}
+                        run "one-$i" 1 "$b" - "$d/dracut-install" -n -l -a "$f"
+                        case $b in asan*) continue ;; esac
+                        if [ "$i" = 1 ]; then
+                                gdb -q -batch -ex 'set startup-with-shell off' -ex run -ex bt --args "$d/dracut-install" -n -l -a "$f" > "$W/log/gdb-one-$b.txt" 2>&1 < /dev/null
+                                note "gdb, file 1, $b:"
+                                grep -E '^#[0-9]+ |exited|signal' "$W/log/gdb-one-$b.txt" | head -14 | sed 's/^/    /' >> "$W/notes.md"
+                        fi
+                done
+        done
+}
+
 # synthetic sysroot: N unrelated libraries in each of 10 ld.so.conf dirs
 elf() {
         local n r extra=$1
@@ -473,6 +514,7 @@ case $TEST in
         symchain) symchain "$@" ;;
         symfan) symfan "$@" ;;
         ldd) ldd_real ;;
+        ldd-diag) ldd_diag ;;
         elf) elf "" "$@" ;;
         elf-missing) elf "--missing 3" "$@" ;;
         elf-runpath) elf "--runpath 5" "$@" ;;
