@@ -22,6 +22,13 @@ families
             tier) and 1000 entries granted to %gg<G>_k / %#gid.  Tier g<G>.
   netgroup  N entries granted to +ng<i % 100>; ldapu is in ng0..ng9 both in
             /etc/netgroup and in ou=netgroup (nisNetgroup).  Tier n<N>.
+  nest      one rule with sudoHost: +<top> where <top> is a layered netgroup
+            DAG of depth K (two netgroups per layer, each member of both in
+            the next layer, no triple matches), so a full walk has 2^K paths.
+            Tier k<K>, netgroup_base ou=nest<K>.
+  ngesc     ldapu is in a single netgroup named "ne" + "*" * L, one
+            ou=ngesc<L> per L, for sudo_ldap_build_pass1's netgroup budget.
+            Sizes may be ranges ("1-900").  Tier x<L>, sudoers base ou=escbase.
 """
 import os
 import random
@@ -177,16 +184,61 @@ def netgroups(out, outdir):
                   [("cn", "ng%d" % k), ("nisNetgroupTriple", triples)])
 
 
+def nest_tier(out, k):
+    tier = "k%d" % k
+    ou = tier_head(out, tier)
+    name = lambda lvl, j: "nk%d_%d_%d" % (k, lvl, j)
+    entry(out, "cn=nest," + ou, "sudoRole",
+          [("cn", "nest"), ("sudoUser", USER), ("sudoHost", "+" + name(0, 0)),
+           ("sudoRunAsUser", "root"), ("sudoCommand", "/usr/bin/nestcmd"),
+           ("sudoOrder", "1")])
+    ngou = "ou=nest%d,%s" % (k, BASE)
+    entry(out, ngou, "organizationalUnit", [("ou", "nest%d" % k)])
+    for lvl in range(k + 1):
+        for j in ((0,) if lvl == 0 else (0, 1)):
+            attrs = [("cn", name(lvl, j))]
+            if lvl < k:
+                attrs.append(("memberNisNetgroup", [name(lvl + 1, 0), name(lvl + 1, 1)]))
+            else:
+                attrs.append(("nisNetgroupTriple", "(nohost,nouser,)"))
+            entry(out, "cn=%s,%s" % (name(lvl, j), ngou), "nisNetgroup", attrs)
+
+
+def ngesc_tier(out, l):
+    ou = "ou=ngesc%d,%s" % (l, BASE)
+    entry(out, ou, "organizationalUnit", [("ou", "ngesc%d" % l)])
+    cn = "ne" + "*" * l
+    entry(out, "cn=%s,%s" % (cn, ou), "nisNetgroup",
+          [("cn", cn), ("nisNetgroupTriple", "(,%s,)" % USER)])
+
+
+def expand(args):
+    for a in args:
+        if "-" in a:
+            lo, hi = a.split("-")
+            yield from range(int(lo), int(hi) + 1)
+        else:
+            yield int(a)
+
+
 def main():
-    outdir, family, sizes = sys.argv[1], sys.argv[2], [int(s) for s in sys.argv[3:]]
+    outdir, family, sizes = sys.argv[1], sys.argv[2], list(expand(sys.argv[3:]))
     os.makedirs(outdir, exist_ok=True)
     rng = random.Random(4242)
     out = []
     entry(out, SUDOERS, "organizationalUnit", [("ou", "SUDOers")])
     netgroups(out, outdir)
     tiers = []
+    if family == "ngesc":
+        tier_head(out, "escbase")
     for s in sizes:
-        if family == "entries":
+        if family == "nest":
+            nest_tier(out, s)
+            tiers.append("k%d" % s)
+        elif family == "ngesc":
+            ngesc_tier(out, s)
+            tiers.append("x%d" % s)
+        elif family == "entries":
             ou = tier_head(out, "e%d" % s)
             mixed_entries(out, ou, s, rng)
             tiers.append("e%d" % s)
