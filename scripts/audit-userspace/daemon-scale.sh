@@ -8,6 +8,7 @@
 #   longline            rules lines around auditctl's 6144 byte line buffer
 #   auditd P...         P storm processes against a running auditd for DUR s
 #                       (env: DUR MLF NLOGS MLFA FLUSH EXTRA BACKLOG)
+#   audisp-*            plugin tests in daemon-audisp.sh
 # Prints markdown table rows on stdout.
 set -u
 S=$(cd "$(dirname "$0")" && pwd)
@@ -206,6 +207,7 @@ rules-*) rules_test "${test#rules-}" "$@" ;;
 augenrules) augenrules_test "$@" ;;
 longline) longline_test ;;
 auditd) auditd_test "$@" ;;
+audisp-*) exec bash "$S/daemon-audisp.sh" "$test" "$@" ;;
 *)
 	echo "unknown test $test" >&2
 	exit 1
