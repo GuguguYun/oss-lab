@@ -750,3 +750,69 @@ async fn big_messages() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// One stateful session with `completed_cache_ttl` 0, so nothing should stay
+/// once requests end. Clients give up after 0.2–2 ms, some while the request
+/// is still being set up in the session worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn cancelled_requests_residue() -> anyhow::Result<()> {
+    let n = env_usize("STRESS_S7_REQUESTS", 10_000);
+    let conc = env_usize("STRESS_S7_CONC", 64);
+    summary(format!(
+        "#### cancelled_requests_residue: one session, completed_cache_ttl 0, concurrency {conc}"
+    ));
+    summary("");
+    summary("| phase | live sessions | alive tasks | heap Δ MiB | RSS MiB |");
+    summary("|---|---|---|---|---|");
+    let server = Server::start(session_manager(Some(Duration::ZERO), None), true).await;
+    let c = client();
+    let sid = open_session(&c, &server.url).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let base = live();
+    let row = |phase: String, sessions: usize| {
+        summary(format!(
+            "| {phase} | {sessions} | {} | {:.2} | {:.0} |",
+            alive_tasks(),
+            mib(live() - base),
+            rss_mib()
+        ))
+    };
+    row("baseline".into(), server.sessions().await);
+    for round in 1..=2 {
+        let r: Vec<anyhow::Result<usize>> = stream::iter(0..n)
+            .map(|_| call(&c, &server.url, Some(&sid), "echo", json!({}), None))
+            .buffer_unordered(conc)
+            .collect()
+            .await;
+        r.into_iter().collect::<anyhow::Result<Vec<_>>>()?;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        row(format!("round {round}: {n} normal calls, +1 s"), server.sessions().await);
+        let cut = stream::iter(0..n)
+            .map(|i| {
+                call(
+                    &c,
+                    &server.url,
+                    Some(&sid),
+                    "echo",
+                    json!({}),
+                    Some(Duration::from_micros(200 + (i % 19) as u64 * 100)),
+                )
+            })
+            .buffer_unordered(conc)
+            .filter(|r| futures::future::ready(r.is_err()))
+            .count()
+            .await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        row(
+            format!("round {round}: {n} calls with 0.2–2 ms client timeout ({cut} cut), +2 s"),
+            server.sessions().await,
+        );
+    }
+    delete(&c, &server.url, &sid).await?;
+    drop(c);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    row("after DELETE".into(), server.sessions().await);
+    server.stop().await;
+    Ok(())
+}
