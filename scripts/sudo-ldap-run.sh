@@ -9,8 +9,11 @@
 set -uo pipefail
 data=$1 work=$2; shift 2
 impls=("$@")
-mkdir -p "$work/out" "$work/tmp"
-chmod 1777 "$work/tmp"
+mkdir -p "$work/out"
+# /usr/bin/time runs as the test user, which cannot get into the
+# runner's home directory, so keep its output file under /tmp.
+tmpd=$(mktemp -d /tmp/sudo-ldap-run.XXXXXX)
+chmod 1777 "$tmpd"
 res=$work/results.tsv flt=$work/filters.tsv
 [ -f "$res" ] || printf 'tier\timpl\tcmd\trc\tsec\tuser\tsys\tmaxrss_kb\tlines\tbytes\tmd5\tslapd_ticks\tsan\tstderr\n' > "$res"
 [ -f "$flt" ] || printf 'tier\tsearches\tmax_filter_bytes\tentries_found\tnetgroup_searches\n' > "$flt"
@@ -30,7 +33,7 @@ slapd_ticks() { awk '{print $14 + $15}' "/proc/$(pidof slapd)/stat"; }
 # measure <tier> <impl> <cmd> <user> <argv...>
 measure() {
 	local tier=$1 impl=$2 cmd=$3 user=$4; shift 4
-	local tag="$tier.$impl.$cmd" t="$work/tmp/time" s0 s1 rc
+	local tag="$tier.$impl.$cmd" t="$tmpd/time" s0 s1 rc
 	rm -f "$t"
 	s0=$(slapd_ticks)
 	if [ "$user" = root ]; then
