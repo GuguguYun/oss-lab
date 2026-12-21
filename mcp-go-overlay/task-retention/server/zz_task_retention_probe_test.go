@@ -164,7 +164,15 @@ func TestProbeTaskRetentionStreamableHTTP(t *testing.T) {
 				} `json:"task"`
 			} `json:"result"`
 		}
-		if err := json.Unmarshal(body, &created); err != nil || created.Result.Task.TaskID == "" {
+		// The reply is JSON or an SSE stream (a task status notification
+		// can come first); take the message that carries the result.
+		for _, line := range strings.Split(string(body), "\n") {
+			line = strings.TrimPrefix(line, "data: ")
+			if strings.Contains(line, `"result"`) {
+				_ = json.Unmarshal([]byte(line), &created)
+			}
+		}
+		if created.Result.Task.TaskID == "" {
 			t.Fatalf("tools/call: %s", body)
 		}
 		_, body = post(sid, probeMsg(t, 3, "tasks/result", map[string]any{"taskId": created.Result.Task.TaskID}))
