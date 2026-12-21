@@ -1,0 +1,120 @@
+name: audit-userspace CI replica
+
+# Copy of linux-audit/audit-userspace .github/workflows/ci.yml (master
+# 0b99c08b) that checks out any <owner/repo>@<ref>.  Steps are the same;
+# added: the ref is resolved to a SHA first and checked out by SHA (printed
+# in the summary), and test logs are dumped when make check fails.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: linux-audit/audit-userspace
+      ref:
+        description: branch, tag or SHA
+        default: master
+
+run-name: audit-userspace CI ${{ inputs.repo }}@${{ inputs.ref }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - id: sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/${{ inputs.repo }}/commits/${{ inputs.ref }}" --jq .sha)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "${{ inputs.repo }}@${{ inputs.ref }} = $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build-and-test:
+    needs: resolve
+    runs-on: ubuntu-latest
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        container: ["ubuntu:latest", "fedora:latest", "alpine:latest"]
+        compiler: [gcc, clang]
+        exclude:
+          - container: "alpine:latest"
+            compiler: clang
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ needs.resolve.outputs.sha }}
+
+      - name: Install dependencies (Ubuntu)
+        if: matrix.container == 'ubuntu:latest'
+        run: |
+          apt-get update
+          # Use UAPI headers without depending on a specific kernel build.
+          apt-get install -y \
+            gawk diffutils autoconf automake libtool \
+            ${{ matrix.compiler }} \
+            linux-libc-dev \
+            build-essential \
+            libkrb5-dev \
+            libcap-ng-dev \
+            python3-dev swig \
+            libssl-dev
+
+      - name: Install dependencies (Fedora)
+        if: matrix.container == 'fedora:latest'
+        run: |
+          dnf install -y \
+            gawk diffutils autoconf automake libtool gdm \
+            ${{ matrix.compiler }} \
+            kernel-headers \
+            krb5-devel \
+            libcap-ng-devel \
+            python3-devel python-unversioned-command swig \
+            openssl-devel
+
+      - name: Install dependencies (Alpine/musl)
+        if: matrix.container == 'alpine:latest'
+        run: |
+          apk add --no-cache \
+            gawk diffutils coreutils autoconf automake libtool \
+            build-base musl-dev \
+            linux-headers \
+            krb5-dev \
+            libcap-ng-dev \
+            python3-dev swig \
+            openssl-dev
+
+      - name: Checked-out SHA
+        run: echo "checked out ${{ inputs.repo }}@${{ needs.resolve.outputs.sha }}"
+
+      - name: Set compiler
+        run: |
+          echo "CC=${{ matrix.compiler }}" >> $GITHUB_ENV
+
+      - name: Build
+        run: |
+          autoreconf -f --install
+          ./configure --with-python3=yes --enable-gssapi-krb5=yes \
+            --with-arm --with-aarch64 --with-libcap-ng=yes \
+            --without-golang \
+            --enable-experimental --with-io_uring --enable-tls
+          make -j$(nproc)
+
+      - name: Run tests
+        run: make check
+
+      - name: Failed test logs
+        if: failure()
+        run: |
+          for f in $(find . -name test-suite.log); do
+            echo "== $f"; cat "$f"
+          done
+          grep -rl "^FAIL" --include='*.log' . | head -20 | while read -r f; do
+            echo "== $f"; tail -30 "$f"
+          done
