@@ -23,7 +23,7 @@ on:
         default: "base base-asan"
       plan:
         description: "<shape>:<sizes>;... (shapes of scripts/sudo-sudoers-gen.py)"
-        default: "rules:1000 10000 30000 100000;aliases:1000 10000 30000 100000;alias-chain:1000 10000 30000 100000;alias-dag:20 25 30 35 40;defaults:1000 10000 30000 100000;includedir:1000 10000 30000 100000;include-chain:100 127 128 129 1000;groups:1000 3000 10000 30000;netgroup:1000 10000 100000;merge-disjoint:1000 4000 16000 64000;merge-same:1000 4000 16000 64000;merge-alias:1000 4000 16000 64000;merge-defaults:1000 4000 16000 64000;ldif-wide:1000 10000 100000"
+        default: "rules:1000 10000 30000 100000;aliases:1000 10000 30000 100000;alias-chain:1000 10000 30000 100000;alias-dag:20 25 30 35 40;defaults:1000 10000 30000 100000;includedir:1000 10000 30000 100000;include-chain:100 127 128 129 1000;groups:1000 3000 10000 30000;netgroup:1000 10000 100000;merge-disjoint:1000 4000 16000 64000;merge-same:1000 4000 16000 64000;merge-alias:1000 4000 16000 64000;merge-defaults:1000 4000 16000 64000;merge-onegroup:1000 4000 16000 64000;merge-hosts:100 300 1000 3000;merge-suffix:1 10 100;ldif-wide:1000 10000 100000"
       ubuntu:
         description: also run the sudo that ships with the runner (Ubuntu 24.04)
         type: boolean

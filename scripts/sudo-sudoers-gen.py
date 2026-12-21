@@ -130,6 +130,24 @@ def main():
         out += [f"sbt0 +sbhng{i} = (root) /usr/bin/env sbh{i}\n" for i in range(0, n, 10)]
         out.append(LAST)
         write(top, "".join(out))
+    elif a.shape == "merge-hosts":
+        # n per-host files "h<f>:<file>", each with the same 50 rules
+        tops = []
+        text = "".join(rule(i) for i in range(50))
+        for f in range(n):
+            p = os.path.join(d, f"host{f}")
+            write(p, text + (LAST if f == n - 1 else ""))
+            tops.append(f"h{f}:{p}")
+    elif a.shape == "merge-suffix":
+        # same alias names with other members, and the second file already
+        # has the "<name>_1" that a rename would pick
+        p0, p1 = os.path.join(d, "part0"), os.path.join(d, "part1")
+        write(p0, "".join(f"User_Alias SA{i} = sbu{i}\nSA{i} ALL = (root) /usr/bin/env sb{i}\n"
+                          for i in range(n)))
+        write(p1, "".join(f"User_Alias SA{i} = sbx{i}\nUser_Alias SA{i}_1 = sby{i}\n"
+                          f"SA{i} ALL = (root) /usr/bin/env sb{i}\nSA{i}_1 ALL = (root) /usr/bin/sbc{i}\n"
+                          for i in range(n)) + LAST)
+        tops = [p0, p1]
     elif a.shape.startswith("merge-"):
         k = 4
         tops = []
@@ -141,6 +159,10 @@ def main():
                 lo, hi = f * n // k, (f + 1) * n // k
                 text = "".join(rule(i) for i in range(lo, hi))
                 text += "".join(aliases(max(1, (hi - lo) // 10), prefix=f"P{f}"))
+            elif kind == "onegroup":
+                # n/k rules per file, all for one group, different commands
+                lo, hi = f * n // k, (f + 1) * n // k
+                text = "".join(f"%sbadmin ALL = (root) /usr/bin/env sb{i}\n" for i in range(lo, hi))
             elif kind == "same":
                 # k identical files of n rules
                 text = "".join(rule(i) for i in range(n))
