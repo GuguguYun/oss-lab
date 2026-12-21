@@ -63,8 +63,18 @@ timing() {
 same() {
 	local name=$1 filter=$2
 	shift 2
+	local rb rh
 	"$base" "$@" > "$out/$name.base" 2> "$out/$name.base.err"
+	rb=$?
 	"$head" "$@" > "$out/$name.head" 2> "$out/$name.head.err"
+	rh=$?
+	if [ $rb -ne 0 ] || [ $rh -ne 0 ] || [ -s "$out/$name.base.err" ] || [ -s "$out/$name.head.err" ]; then
+		{
+			echo "base exit $rb, $(wc -l < "$out/$name.base") lines; head exit $rh, $(wc -l < "$out/$name.head") lines"
+			echo "base stderr:"; head -5 "$out/$name.base.err"
+			echo "head stderr:"; head -5 "$out/$name.head.err"
+		} > "$out/$name.stderr.diff"
+	fi
 	if [ -n "$filter" ]; then
 		awk -v pids="$filter" 'BEGIN { split(pids, p, ","); for (i in p) keep[p[i]] = 1 } keep[$1]' \
 			"$out/$name.base" > "$out/$name.base.f"
