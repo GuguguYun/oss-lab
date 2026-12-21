@@ -17,6 +17,9 @@ on:
       upstream:
         description: upstream <owner/repo>@<branch> for the lint base
         default: kmod-project/kmod@master
+      only:
+        description: only build the images whose tag contains this (empty = all)
+        default: ""
 
 permissions:
   contents: read
@@ -41,8 +44,10 @@ jobs:
           sparse-checkout: .github/ci-matrix.json
           sparse-checkout-cone-mode: false
       - id: vars
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
-          echo "matrix=$(jq -c '[.[] as $img | $img["build-variants"][] | {os: $img.tag} + .]' .github/ci-matrix.json)" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -c --arg only "$ONLY" '[.[] as $img | $img["build-variants"][] | {os: $img.tag} + . | select(.os | contains($only))]' .github/ci-matrix.json)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prep
