@@ -1,0 +1,114 @@
+name: util-linux umount -R perf profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "<owner/repo>@<ref> to build and profile"
+        default: GuguguYun/util-linux@umount-recursive-mountinfo
+      count:
+        description: number of bind mounts below the umount -R target
+        default: "10000"
+
+env:
+  TARGET: ${{ inputs.target }}
+  COUNT: ${{ inputs.count }}
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies and perf
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex strace ltrace
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" ||
+            sudo apt-get install -y -q linux-tools-common linux-tools-azure ||
+            sudo apt-get install -y -q linux-tools-common linux-tools-generic || true
+          perf=
+          for p in "/usr/lib/linux-tools/$(uname -r)/perf" /usr/lib/linux-tools/*/perf; do
+            if [ -x "$p" ] && "$p" version; then perf=$p; break; fi
+          done
+          echo "PERF=$perf" >> "$GITHUB_ENV"
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+
+      - name: Build ${{ inputs.target }} with symbols and frame pointers
+        run: |
+          git clone -q --depth 1 --branch "${TARGET#*@}" "https://github.com/${TARGET%@*}.git" src
+          git -C src log -1 --format='target: %H %s'
+          meson setup src/build src --buildtype=debugoptimized -Dbuild-python=disabled \
+            -Dc_args=-fno-omit-frame-pointer > meson.log
+          ninja -C src/build mount umount > ninja.log
+          ldd src/build/umount | grep libmount
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          wc -l < /proc/self/mountinfo
+          echo "perf: ${PERF:-none}"
+
+      - name: Run
+        run: |
+          mkdir out
+          modes="time strace"
+          if [ -n "$PERF" ]; then modes="$modes perf"; else modes="$modes ltrace"; fi
+          {
+            echo "### umount -R of a tmpfs with $COUNT bind mounts below it"
+            echo
+            echo "target: $TARGET ($(git -C src rev-parse HEAD)), perf: ${PERF:-not available}"
+            echo
+            echo "| run | bind mounts | mountinfo lines | umount -R (s) | exit | left mounted |"
+            echo "|---|---|---|---|---|---|"
+            for m in $modes; do
+              sudo PERF="$PERF" scripts/umount-perf.sh $m "$PWD/src/build" "$COUNT" "$PWD/out"
+            done
+          } | tee out/timing.md
+          sudo chown -R "$(id -u):$(id -g)" out
+
+      - name: Reports
+        run: |
+          s=$GITHUB_STEP_SUMMARY
+          cat out/timing.md >> $s
+          if [ -s out/perf.data ]; then
+            r="sudo $PERF report -f -i out/perf.data --stdio --no-inline --sort dso,sym"
+            $r --no-children -g none > out/self-flat.txt 2> out/report.err
+            $r --children -g none > out/children-flat.txt 2>> out/report.err
+            $r --no-children > out/self-callgraph.txt 2>> out/report.err
+            $r --children > out/children-callgraph.txt 2>> out/report.err
+            key='mnt_table_|mnt_fs_get_|mnt_id_from_path|statx|umount|mountinfo|path_lookup|namespace_|seq_read'
+            {
+              echo
+              echo "#### Key symbols (children, self)"
+              echo '```'
+              grep -E "$key" out/children-flat.txt | head -60
+              echo '```'
+              echo
+              echo "#### perf report --no-children (top 40)"
+              echo '```'
+              grep -v '^#' out/self-flat.txt | sed '/^$/d' | head -40
+              echo '```'
+              echo
+              echo "#### perf report --children (top 40)"
+              echo '```'
+              grep -v '^#' out/children-flat.txt | sed '/^$/d' | head -40
+              echo '```'
+            } >> $s
+          fi
+          for f in strace ltrace; do
+            [ -s out/$f.txt ] || continue
+            printf '\n#### %s -c\n```\n' $f >> $s
+            head -30 out/$f.txt >> $s
+            printf '```\n' >> $s
+          done
+          mkdir out/bin
+          cp -L src/build/umount out/bin/
+          find src/build -name 'libmount.so*' -type f -exec cp {} out/bin/ \;
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: umount-perf
+          path: out
