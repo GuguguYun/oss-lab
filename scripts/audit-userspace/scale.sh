@@ -43,6 +43,8 @@ gen_args() {
 	uids) echo "--events 200000 --rate 1000 --uids $n --enriched" ;;
 	# many PATH records per event
 	paths) echo "--events 20000 --rate 1000 --records $n" ;;
+	# raw (not enriched) log, n distinct uids, so -i has to ask NSS
+	interp) echo "--events 20000 --rate 1000 --uids $n" ;;
 	# mixed: user events, orphans, enriched
 	mixed) echo "--events $n --rate 5000 --user-every 3 --orphan-every 0.5 --enriched" ;;
 	*) echo "unknown scenario $scenario" >&2; exit 2 ;;
