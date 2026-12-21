@@ -12,6 +12,13 @@ on:
       counts:
         description: number of bind mounts below the umount -R target
         default: "1000 2500 5000 10000"
+      opts:
+        description: umount options, e.g. -R, -Rl or "-R --lazy"
+        default: "-R"
+      strace:
+        description: count the mountinfo opens of one umount at the smallest count (strace)
+        type: boolean
+        default: true
 
 jobs:
   bench:
@@ -22,7 +29,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex strace
 
       - name: Build baseline and candidate
         run: |
@@ -41,22 +48,46 @@ jobs:
           wc -l < /proc/self/mountinfo
 
       - name: Benchmark
+        env:
+          OPTS: ${{ inputs.opts }}
         run: |
           {
-            echo "### umount -R of a tmpfs with N bind mounts below it"
+            echo "### umount $OPTS of a tmpfs with N bind mounts below it"
             echo
             echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
             echo
-            echo "| build | bind mounts | mountinfo lines | umount -R (s) | exit | left mounted |"
+            echo "| build | bind mounts | mountinfo lines | umount $OPTS (s) | exit | left mounted |"
             echo "|---|---|---|---|---|---|"
             for n in ${{ inputs.counts }}; do
-              sudo scripts/umount-recursive.sh base "$PWD/base/build" $n
-              sudo scripts/umount-recursive.sh head "$PWD/head/build" $n
+              sudo scripts/umount-recursive.sh -o "$OPTS" base "$PWD/base/build" $n
+              sudo scripts/umount-recursive.sh -o "$OPTS" head "$PWD/head/build" $n
             done
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Count mountinfo opens (strace)
+        if: inputs.strace
+        env:
+          OPTS: ${{ inputs.opts }}
+        run: |
+          n=$(printf '%s\n' ${{ inputs.counts }} | sort -n | head -1)
+          mkdir strace
+          {
+            echo
+            echo "### opens of mountinfo by one umount $OPTS (strace, $n bind mounts)"
+            echo
+            echo "| build | bind mounts | options | mountinfo opens | exit | left mounted |"
+            echo "|---|---|---|---|---|---|"
+            sudo scripts/umount-recursive.sh -o "$OPTS" -s strace base "$PWD/base/build" $n
+            sudo scripts/umount-recursive.sh -o "$OPTS" -s strace head "$PWD/head/build" $n
+          } | tee strace.md
+          cat strace.md >> results.md
+          cat strace.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: results
-          path: results.md
+          path: |
+            results.md
+            strace/
