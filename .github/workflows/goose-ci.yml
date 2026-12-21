@@ -1,0 +1,152 @@
+name: goose CI
+
+# The Rust jobs of goose .github/workflows/ci.yml (rust-format,
+# rust-build-and-test, rust-build-lean, rust-lint), run on demand for any
+# repo@ref (for when fork workflows are not triggered). The "changes" path
+# filter is dropped: every job always runs.
+#
+# Not carried over: goose-acp-npm-packages, rust-check-wasm,
+# oi-kit-bindings-uniffi, kotlin-oi-kit-smoke-test, rust-build-and-test-tls,
+# rust-build-and-test-roaming, rust-build-windows, rust-msrv, schema-check,
+# oi-kit-release-config-check, oi-kit-api-docs-check, desktop-lint,
+# desktop-updater-install.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: aaif-goose/goose
+      ref:
+        description: branch, tag or commit
+        default: main
+      test_args:
+        description: "extra cargo test args, run from crates/ (e.g. -p goose -- some_test); empty = all tests"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rust-format:
+    name: Check Rust Code Format
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+
+      - name: Run cargo fmt
+        run: cargo fmt --check
+
+  rust-build-and-test:
+    name: Build and Test Rust Project
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Check oi-kit dependency boundaries
+        run: |
+          check_dependencies() {
+            deps=$(cargo tree --locked -e normal,build --prefix none -p "$@")
+            if grep -E '^(goose(-[^ ]+)?|agent-client-protocol(-[^ ]+)?) ' <<< "$deps"; then
+              echo "Unexpected Goose or ACP dependency in $*"
+              exit 1
+            fi
+          }
+          check_dependencies oi-kit-agent
+          check_dependencies oi-kit-agent --no-default-features
+          check_dependencies oi-kit-agent --all-features
+
+      - name: Install Dependencies
+        run: |
+          sudo apt update -y
+          sudo apt install -y libdbus-1-dev libxcb1-dev
+
+      - name: Build and Test
+        run: |
+          export CARGO_INCREMENTAL=0
+          # TEST_ARGS is split into words on purpose; empty runs the full suite
+          cargo test --locked $TEST_ARGS
+        working-directory: crates
+        env:
+          RUST_MIN_STACK: 8388608
+          GOOSE_DISABLE_KEYRING: 1
+          TEST_ARGS: ${{ inputs.test_args }}
+
+  rust-build-lean:
+    name: Build Lean ACP Binary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          key: lean-acp
+
+      - name: Build lean configuration and check its size budget
+        run: |
+          source ./bin/activate-hermit
+          # use the non-hermit rust toolchain because the rust-cache action does not
+          # play nicely with hermit-managed rust
+          hermit uninstall rustup
+          just check-lean-size
+
+  rust-lint:
+    name: Lint Rust Code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+
+      - name: Lint
+        run: |
+          source ./bin/activate-hermit
+          # use the non-hermit rust toolchain because the rust-cache action does not
+          # play nicely with hermit-managed rust
+          hermit uninstall rustup
+          export CARGO_INCREMENTAL=0
+          cargo clippy --workspace --all-targets -- -D warnings
