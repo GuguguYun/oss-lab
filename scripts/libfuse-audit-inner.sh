@@ -15,7 +15,8 @@
 #   IO_URING   1 when fuse io-uring has been enabled in the kernel
 #   PKG_CONFIG_PATH  finds tree A's fuse3.pc
 #   ASAN_OPTIONS LSAN_OPTIONS UBSAN_OPTIONS
-# and its arguments from --args (word-split).
+# and its arguments from --args (word-split). --meson-opts adds meson options
+# (word-split) to both builds.
 
 set -e
 
@@ -25,6 +26,7 @@ SCRIPT=
 SANITIZE=address,undefined
 IO_URING=0
 ARGS=
+MESON_OPTS=
 WORK_DIR=
 
 while [ $# -gt 0 ]; do
@@ -35,6 +37,7 @@ while [ $# -gt 0 ]; do
     --sanitize)  SANITIZE=$2; shift 2 ;;
     --io-uring)  IO_URING=1; shift ;;
     --args)      ARGS=$2; shift 2 ;;
+    --meson-opts) MESON_OPTS=$2; shift 2 ;;
     --work-dir)  WORK_DIR=$2; shift 2 ;;
     *)           echo "$0: bad argument $1" >&2; exit 2 ;;
     esac
@@ -65,6 +68,8 @@ build()
     chmod 0755 "$b" "$p"
     [ "$SANITIZE" = none ] ||
         opts+=(-Db_sanitize="$SANITIZE" -Db_lundef=false)
+    # shellcheck disable=SC2206 # space separated on purpose
+    [ -z "$MESON_OPTS" ] || opts+=($MESON_OPTS)
     echo "=== build $side: $(git -C "$src" log -1 --format='%h %s' 2>/dev/null)"
     meson setup "${opts[@]}" "$b" "$src" > "$OUT/meson-$side.log" 2>&1 ||
         { tail -n 60 "$OUT/meson-$side.log"; exit 1; }

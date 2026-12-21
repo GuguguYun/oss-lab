@@ -32,6 +32,9 @@ on:
       args:
         description: arguments for the script
         default: ""
+      meson_opts:
+        description: "extra meson options for both trees, space separated, e.g. -Denable-custom-io=true"
+        default: ""
 
 jobs:
   run:
@@ -72,10 +75,11 @@ jobs:
       - name: Build and run
         env:
           ARGS: ${{ inputs.args }}
+          MESON_OPTS: ${{ inputs.meson_opts }}
         run: |
           inner=(bash "$PWD/lab/scripts/libfuse-audit-inner.sh"
                  --src-a "$PWD/src-a" --script "$PWD/lab/scripts/${{ inputs.script }}"
-                 --sanitize "${{ inputs.sanitize }}" --args "$ARGS")
+                 --sanitize "${{ inputs.sanitize }}" --args "$ARGS" --meson-opts "$MESON_OPTS")
           [ ! -d src-b ] || inner+=(--src-b "$PWD/src-b")
           if [ "${{ inputs.vm }}" = true ]; then
             src-a/test/ci/vm-run.sh --kernel "${{ inputs.kernel }}" --logs-out "$PWD/work" \
