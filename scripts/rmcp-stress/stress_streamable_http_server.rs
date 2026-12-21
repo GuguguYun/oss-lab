@@ -26,6 +26,7 @@ use rmcp::{
         StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
     },
 };
+use axum::serve::ListenerExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -103,6 +104,10 @@ fn rss_mib() -> f64 {
         .map_or(0.0, |kb| kb / 1024.0)
 }
 
+fn nodelay() -> bool {
+    env_usize("STRESS_NODELAY", 0) != 0
+}
+
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
@@ -177,9 +182,20 @@ impl Server {
         let join = tokio::spawn({
             let ct = ct.clone();
             async move {
-                let _ = axum::serve(listener, router)
-                    .with_graceful_shutdown(async move { ct.cancelled_owned().await })
-                    .await;
+                let shutdown = async move { ct.cancelled_owned().await };
+                // STRESS_NODELAY=1 sets TCP_NODELAY on accepted sockets.
+                let _ = if nodelay() {
+                    let listener = listener.tap_io(|tcp| {
+                        let _ = tcp.set_nodelay(true);
+                    });
+                    axum::serve(listener, router)
+                        .with_graceful_shutdown(shutdown)
+                        .await
+                } else {
+                    axum::serve(listener, router)
+                        .with_graceful_shutdown(shutdown)
+                        .await
+                };
             }
         });
         Self {
@@ -344,7 +360,8 @@ async fn single_session_throughput() -> anyhow::Result<()> {
     let batch = env_usize("STRESS_S1_BATCH", 2_000);
     let conc = env_usize("STRESS_S1_CONC", 8);
     summary(format!(
-        "#### single_session_throughput: one session, {total} `echo` calls, concurrency {conc}"
+        "#### single_session_throughput: one session, {total} `echo` calls, concurrency {conc}, server TCP_NODELAY {}",
+        nodelay()
     ));
     summary("");
     summary("| completed_cache_ttl | requests done | req/s in batch | mean ms | p99 ms | max ms | heap Δ MiB |");
@@ -618,7 +635,8 @@ async fn latency_vs_session_count() -> anyhow::Result<()> {
         .collect();
     let samples = env_usize("STRESS_S4_SAMPLES", 2_000);
     summary(format!(
-        "#### latency_vs_session_count: {samples} sequential `echo` calls spread over the open sessions; 200 sequential new sessions"
+        "#### latency_vs_session_count: {samples} sequential `echo` calls spread over the open sessions; 200 sequential new sessions; server TCP_NODELAY {}",
+        nodelay()
     ));
     summary("");
     summary("| open sessions | call p50 ms | call p99 ms | call max ms | initialize p50 ms | initialize p99 ms | heap per session KiB | tasks per session | RSS MiB | open time s |");
