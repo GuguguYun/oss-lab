@@ -129,7 +129,7 @@ inner() {
 
 	losetup -d "$LOOP"
 	rm -f "$img"
-	rmdir "$ROOT"
+	rmdir "$ROOT" 2>/dev/null	# busy when the real umount left mounts
 }
 
 # real_row <seed>: compare the real umount of head and of base
@@ -161,6 +161,7 @@ if [ "${1:-}" = "--inner" ]; then
 fi
 
 base=$1 head=$2 out=$3 ops=$4
+OUT=$out
 shift 4
 mkdir -p "$out"
 for seed in "$@"; do
