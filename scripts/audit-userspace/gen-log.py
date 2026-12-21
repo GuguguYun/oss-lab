@@ -11,8 +11,14 @@ programs outside of a syscall.
 --user-every K makes every K-th event a one-record USER_CMD event.
 --enriched appends the 0x1d separated interpretations like
 log_format = ENRICHED does.
+--nodes K writes each time stamp and serial K times, with node=h0..h<K-1>,
+like an aggregated log.
+--shuffle W shuffles the lines within blocks of W lines (fixed seed), so
+records of an event are interleaved, out of order and sometimes later
+than the end of event timeout.
 """
 import argparse
+import random
 import sys
 
 p = argparse.ArgumentParser()
@@ -25,6 +31,8 @@ p.add_argument("--uids", type=int, default=50)
 p.add_argument("--paths", type=int, default=1000)
 p.add_argument("--keys", type=int, default=4)
 p.add_argument("--enriched", action="store_true")
+p.add_argument("--nodes", type=int, default=1)
+p.add_argument("--shuffle", type=int, default=0)
 p.add_argument("--start", type=float, default=1767225600.0)
 p.add_argument("--out", required=True)
 a = p.parse_args()
@@ -36,18 +44,41 @@ nrec = max(a.records, 3)
 npath = max(nrec - 4, 0)
 
 out = open(a.out, "w", buffering=1 << 20)
-w = out.write
+block = []
+rng = random.Random(1)
+
+
+def flush():
+    rng.shuffle(block)
+    out.write("".join(block))
+    block.clear()
+
+
+def w(line):
+    if a.nodes > 1:
+        line = "node=h%d %s" % (i % a.nodes, line)
+    if a.shuffle:
+        block.append(line)
+        if len(block) >= a.shuffle:
+            flush()
+    else:
+        out.write(line)
+
+
 serial = 1000
 next_orphan = a.start + a.orphan_every if a.orphan_every > 0 else None
 step = 1.0 / a.rate
+i = 0
 for i in range(a.events):
-    t = a.start + i * step
+    g = i // a.nodes
+    t = a.start + g * step
     while next_orphan is not None and next_orphan <= t:
         serial += 1
         w("type=BPF msg=audit(%.3f:%d): prog-id=%d op=UNLOAD\n"
           % (next_orphan, serial, serial % 100000))
         next_orphan += a.orphan_every
-    serial += 1
+    if i % a.nodes == 0:
+        serial += 1
     ts = "%.3f:%d" % (t, serial)
     uid = 1000 + (i * 7919) % a.uids
     pid = 1000 + i % 30000
@@ -89,4 +120,6 @@ for i in range(a.events):
     w("type=PROCTITLE msg=audit(%s): proctitle=636174002F7372762F64617461\n"
       % ts)
     w("type=EOE msg=audit(%s): \n" % ts)
+if block:
+    flush()
 out.close()
