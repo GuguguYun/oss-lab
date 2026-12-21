@@ -1,0 +1,194 @@
+name: btrfs-progs mkfs --rootdir profile
+
+# Where does mkfs.btrfs --rootdir spend its time in one build compared to another:
+# timing (default configure and one fixed CFLAGS), perf, strace, a timeline over
+# release tags and a git bisect, all on one source tree in tmpfs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        description: "fast <owner/repo>@<ref>"
+        default: kdave/btrfs-progs@v6.6.3
+      new:
+        description: "slow <owner/repo>@<ref>"
+        default: kdave/btrfs-progs@devel
+      mode:
+        description: btrfs-gen.py mode of the source tree
+        default: files
+      n:
+        description: files in the profiled tree
+        default: "200000"
+      tags:
+        description: refs timed by the timeline job (empty skips it)
+        default: "v6.6.3 v6.7 v6.8 v6.9 v6.10 v6.11 v6.12 v6.13 v6.14 v6.15 v6.16 v6.17 v6.19 devel"
+      bisect_n:
+        description: files in the tree of the timeline and bisect jobs
+        default: "100000"
+      bisect:
+        description: run git bisect between old and new
+        type: boolean
+        default: true
+      bisect_paths:
+        description: pathspec limiting the bisect (empty = every commit)
+        default: ""
+
+env:
+  DEPS: autoconf automake pkg-config gcc liblzo2-dev libzstd-dev libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev time btrfs-progs strace
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $DEPS
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" ||
+            sudo apt-get install -y -q linux-tools-common linux-tools-azure
+          perf=$(ls /usr/lib/linux-tools*/*/perf | head -1)
+          echo "PERF=$perf" >> "$GITHUB_ENV"
+          "$perf" --version
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+
+      - name: Build
+        run: |
+          for side in old new; do
+            if [ $side = old ]; then spec="${{ inputs.old }}"; else spec="${{ inputs.new }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            # default configure, as the scale runs build it
+            (cd $side && ./autogen.sh && ./configure --disable-documentation --disable-python) > $side-configure.log 2>&1 ||
+              { tail -50 $side-configure.log; exit 1; }
+            grep -E 'CFLAGS:' $side-configure.log || true
+            make -C $side -j "$(nproc)" mkfs.btrfs > $side-make.log 2>&1 || { tail -50 $side-make.log; exit 1; }
+            # the same fixed CFLAGS on both sides, with frame pointers for perf -g
+            cp -a $side $side-fp
+            (cd $side-fp && git clean -fdxq && ./autogen.sh &&
+              ./configure --disable-documentation --disable-python \
+                CFLAGS="-g -O2 -Wall -D_FORTIFY_SOURCE=2 -fno-omit-frame-pointer") > $side-fp-configure.log 2>&1 ||
+              { tail -50 $side-fp-configure.log; exit 1; }
+            make -C $side-fp -j "$(nproc)" mkfs.btrfs > $side-fp-make.log 2>&1 || { tail -50 $side-fp-make.log; exit 1; }
+          done
+          mkfs.btrfs --version
+
+      - name: Data
+        run: |
+          sudo modprobe btrfs
+          sudo mkdir -p /mnt/w
+          sudo mount -t tmpfs -o size=13g tmpfs /mnt/w
+          sudo python3 scripts/btrfs-gen.py "${{ inputs.mode }}" "${{ inputs.n }}" /mnt/w/src
+          sudo python3 scripts/btrfs-gen.py "${{ inputs.mode }}" 5 /mnt/w/small
+          nproc; free -m
+
+      - name: Profile
+        run: |
+          {
+            echo "- old: $(git -C old log -1 --format='%h %s')"
+            echo "- new: $(git -C new log -1 --format='%h %s')"
+            echo "- ubuntu: $(mkfs.btrfs --version | head -1)"
+            echo "- mode ${{ inputs.mode }}, n ${{ inputs.n }}"
+            echo
+            sudo -E W=/mnt/w OUT="$PWD/out" PERF="$PERF" bash scripts/btrfs-mkfs-profile.sh /mnt/w/src /mnt/w/small \
+              old="$PWD/old/mkfs.btrfs" new="$PWD/new/mkfs.btrfs" ubuntu="$(command -v mkfs.btrfs)" \
+              old-fp="$PWD/old-fp/mkfs.btrfs" new-fp="$PWD/new-fp/mkfs.btrfs"
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          sudo chown -R "$(id -u)" out
+          # perf data are big; keep the reports
+          rm -f out/*.data
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: profile
+          path: |
+            results.md
+            out/
+            *-configure.log
+          if-no-files-found: ignore
+
+  timeline:
+    if: inputs.tags != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $DEPS
+      - name: Data
+        run: |
+          sudo mkdir -p /mnt/w
+          sudo mount -t tmpfs -o size=13g tmpfs /mnt/w
+          sudo chown "$(id -u)" /mnt/w
+          python3 scripts/btrfs-gen.py "${{ inputs.mode }}" "${{ inputs.bisect_n }}" /mnt/w/src
+      - name: Timeline
+        run: |
+          spec="${{ inputs.new }}"
+          git clone -q "https://github.com/${spec%@*}.git" repo
+          {
+            echo "### mkfs --rootdir over releases (${{ inputs.mode }} ${{ inputs.bisect_n }}, CFLAGS -g -O2, best of 3)"
+            echo
+            echo "| ref | commit | seconds |"
+            echo "|---|---|---|"
+            W=/mnt/w LOG="$PWD/timeline-times.txt" bash scripts/btrfs-mkfs-bisect.sh timeline "$PWD/repo" /mnt/w/src ${{ inputs.tags }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timeline
+          path: |
+            results.md
+            timeline-times.txt
+          if-no-files-found: ignore
+
+  bisect:
+    if: inputs.bisect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $DEPS
+      - name: Data
+        run: |
+          sudo mkdir -p /mnt/w
+          sudo mount -t tmpfs -o size=13g tmpfs /mnt/w
+          sudo chown "$(id -u)" /mnt/w
+          python3 scripts/btrfs-gen.py "${{ inputs.mode }}" "${{ inputs.bisect_n }}" /mnt/w/src
+      - name: Bisect
+        run: |
+          spec="${{ inputs.new }}"
+          git clone -q "https://github.com/${spec%@*}.git" repo
+          old="${{ inputs.old }}"; new="${{ inputs.new }}"
+          W=/mnt/w LOG="$PWD/bisect-times.txt" bash scripts/btrfs-mkfs-bisect.sh bisect "$PWD/repo" /mnt/w/src \
+            "${old#*@}" "origin/${new#*@}" ${{ inputs.bisect_paths }} 2>&1 | tee bisect.log
+          {
+            echo "### bisect ${old#*@}..${new#*@} (${{ inputs.mode }} ${{ inputs.bisect_n }}, CFLAGS -g -O2, best of 3)"
+            echo
+            echo '```'
+            grep -E 'is the first bad commit|^good |^threshold|nothing to bisect' -A 12 bisect.log | head -60
+            echo '```'
+            echo
+            echo "every timed commit:"
+            echo
+            echo '```'
+            cat bisect-times.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bisect
+          path: |
+            bisect.log
+            bisect-times.txt
+          if-no-files-found: ignore
