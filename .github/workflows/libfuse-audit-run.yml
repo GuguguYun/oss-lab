@@ -43,6 +43,10 @@ jobs:
         with:
           path: lab
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
       - name: Fetch libfuse
         run: |
           for side in a b; do
@@ -55,11 +59,12 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # It pip-installs ./requirements.txt, so run it from the checkout.
           if [ "${{ inputs.vm }}" = true ]; then
-            src-a/scripts/install-ubuntu-dependencies.sh --kernel-vm
+            (cd src-a && ./scripts/install-ubuntu-dependencies.sh --kernel-vm)
             src-a/test/ci/prepare-runner.sh --vm
           else
-            src-a/scripts/install-ubuntu-dependencies.sh --full
+            (cd src-a && ./scripts/install-ubuntu-dependencies.sh --full)
             src-a/test/ci/prepare-runner.sh "$PWD/work"
           fi
           sudo apt-get install -y -q strace time > /dev/null
