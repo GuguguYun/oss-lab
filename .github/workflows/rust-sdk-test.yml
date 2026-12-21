@@ -1,0 +1,110 @@
+name: rust-sdk test command
+
+# Runs one cargo command (usually a single test) against any repo@ref of
+# modelcontextprotocol/rust-sdk, optionally several times, and puts its tail
+# into the job summary. With base_ref set, the same command also runs on that
+# ref in the same job, for an A/B on one machine.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: modelcontextprotocol/rust-sdk
+      ref:
+        description: branch, tag or commit
+        default: main
+      base_ref:
+        description: "optional second ref (from modelcontextprotocol/rust-sdk) to run the same command on, for A/B; tests missing on it are copied from ref"
+        default: ""
+      cmd:
+        description: command to run from the repo root
+        default: "cargo test -p rmcp --all-features --test test_notification_order -- --nocapture"
+      repeat:
+        description: how many times to run it
+        default: "1"
+      summary_grep:
+        description: extended regex of output lines to copy into the summary
+        default: "^(test |out-of-order|thread '|test result|RESULT|STAT)"
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: head
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.base_ref != ''
+        with:
+          repository: modelcontextprotocol/rust-sdk
+          ref: ${{ inputs.base_ref }}
+          path: base
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+
+      - name: Copy head-only tests into base
+        if: inputs.base_ref != ''
+        run: |
+          # Bring tests (and their [[test]] entries) that only exist on head into base.
+          for f in head/crates/rmcp/tests/*.rs; do
+            name=$(basename "$f" .rs)
+            if [ ! -e "base/crates/rmcp/tests/$name.rs" ]; then
+              cp "$f" "base/crates/rmcp/tests/"
+              python3 - "$name" <<'PY'
+          import re, sys
+          name = sys.argv[1]
+          head = open("head/crates/rmcp/Cargo.toml").read()
+          m = re.search(r'\[\[test\]\]\nname = "%s"\n(?:[^\[\n].*\n)*' % re.escape(name), head)
+          if m:
+              with open("base/crates/rmcp/Cargo.toml", "a") as f:
+                  f.write("\n" + m.group(0))
+          PY
+              echo "copied $name into base"
+            fi
+          done
+
+      - name: Run
+        run: |
+          set +e
+          rc_all=0
+          for side in head base; do
+            [ -d "$side" ] || continue
+            ( cd "$side" && echo "### $side: \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY" )
+            for i in $(seq 1 "$REPEAT"); do
+              echo "::group::$side run $i/$REPEAT"
+              ( cd "$side" && bash -c "$CMD" ) > "$side-$i.log" 2>&1
+              rc=$?
+              cat "$side-$i.log"
+              echo "::endgroup::"
+              {
+                echo "$side run $i: exit $rc"
+                echo '```'
+                grep -E "$GREP" "$side-$i.log" | tail -40
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              if [ "$side" = head ] && [ $rc -ne 0 ]; then rc_all=1; fi
+            done
+          done
+          exit $rc_all
+        env:
+          CMD: ${{ inputs.cmd }}
+          REPEAT: ${{ inputs.repeat }}
+          GREP: ${{ inputs.summary_grep }}
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs
+          path: "*.log"
