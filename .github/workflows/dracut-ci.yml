@@ -17,8 +17,14 @@ on:  # yamllint disable-line rule:truthy
                 description: upstream ref the branch is based on (commit check, shellcheck diff)
                 default: main
             suite:
-                description: basic (TEST-10 on all containers + lint) or full (all integration jobs)
+                description: basic (TEST-10 on all containers + lint), full (all integration jobs) or none
                 default: basic
+            tests:
+                description: extra JSON list of test numbers to run on the containers below, e.g. ["83"]
+                default: '[]'
+            containers:
+                description: JSON list of containers for the extra tests
+                default: '["arch:latest", "fedora:latest", "opensuse:latest", "void:latest"]'
 
 env:
     V: "${{ secrets.ACTIONS_STEP_DEBUG && '2' }}"
@@ -34,6 +40,28 @@ jobs:
             - run: |
                   echo "tested ${{ inputs.repo }}@$(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
                   git log -1 --format='%an <%ae> | %cn <%ce> | %s' | tee -a "$GITHUB_STEP_SUMMARY"
+
+    selected:
+        if: inputs.tests != '[]'
+        name: ${{ matrix.test }} on ${{ matrix.container }} (selected)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        strategy:
+            fail-fast: false
+            matrix:
+                container: ${{ fromJSON(inputs.containers) }}
+                test: ${{ fromJSON(inputs.tests) }}
+        container:
+            image: ghcr.io/dracut-ng/${{ matrix.container }}
+            options: '--device=/dev/kvm'
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  repository: ${{ inputs.repo }}
+                  ref: ${{ inputs.ref }}
+            - run: echo "tested ${{ inputs.repo }}@$(git rev-parse HEAD)"
+            - name: '${{ matrix.container }} TEST-${{ matrix.test }}'
+              run: ./test/test-container.sh 'TEST-${{ matrix.test }}' ${{ matrix.test }}
 
     commisery:
         name: Conventional Commit Message Checker (Commisery CLI v3)
@@ -53,7 +81,9 @@ jobs:
                   node /tmp/commisery/bin/commisery check "$base..HEAD"
 
     # ---- integration.yml ----
+
     basic:
+        if: inputs.suite != 'none'
         # run this test on all containers
         name: ${{ matrix.test }} on ${{ matrix.container }}
         runs-on: ubuntu-24.04
@@ -391,7 +421,9 @@ jobs:
               run: ./test/test-container.sh 'TEST-${{ matrix.test }}' ${{ matrix.test }}
 
     # ---- lint.yml ----
+
     lint-shell:
+        if: inputs.suite != 'none'
         runs-on: ubuntu-latest
 
         steps:
@@ -408,6 +440,7 @@ jobs:
                   sh_checker_shellcheck_disable: true
 
     differential-shellcheck:
+        if: inputs.suite != 'none'
         runs-on: ubuntu-latest
 
         permissions:
@@ -444,6 +477,7 @@ jobs:
                   path: ${{ steps.ShellCheck.outputs.sarif }}
 
     lint-c:
+        if: inputs.suite != 'none'
         runs-on: ubuntu-latest
 
         steps:
@@ -463,6 +497,7 @@ jobs:
               run: git diff --exit-code
 
     lint-yaml:
+        if: inputs.suite != 'none'
         runs-on: ubuntu-latest
 
         steps:
@@ -477,6 +512,7 @@ jobs:
               run: yamllint --format github --strict .
 
     lint-python:
+        if: inputs.suite != 'none'
         name: lint-python-${{ matrix.tool }}
         runs-on: ubuntu-latest
 
@@ -512,6 +548,7 @@ jobs:
               run: git ls-files -z '*.py' | xargs -0 ${{ matrix.tool }} ${{ matrix.args }}
 
     update-labeler-config:
+        if: inputs.suite != 'none'
         runs-on: ubuntu-latest
         steps:
             - name: 'Checkout Repository'
