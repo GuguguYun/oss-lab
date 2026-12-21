@@ -191,8 +191,8 @@ t_replay_mb() {
 	for mb in $sizes; do
 		local dir="$WORK/long-$mb"
 		python3 "$GEN" long "$dir" "$mb" 4096
-		replay_one "$test" "${mb}MB/4K" "$dir" -m 0
-		replay_one "$test-s" "${mb}MB/4K" "$dir" -s 100000
+		replay_one "$test" "${mb}MB-4K" "$dir" -m 0
+		replay_one "$test-s" "${mb}MB-4K" "$dir" -s 100000
 		rm -rf "$dir"
 	done
 }
@@ -211,7 +211,7 @@ t_replay_winsize() {
 	for mb in $sizes; do
 		local dir="$WORK/ws-$mb"
 		python3 "$GEN" long "$dir" "$mb" 64 --winsize-every 1 --suspend-every 1
-		replay_one "$test" "${mb}MB/64B" "$dir" -m 0
+		replay_one "$test" "${mb}MB-64B" "$dir" -m 0
 		rm -rf "$dir"
 	done
 }
@@ -327,7 +327,7 @@ send() {
 	# send NAME BUILDDIR PORT N [dir]
 	local n=$4 dir=${5:-$WORK/small}
 	local tls=()
-	[ -n "${TLS:-}" ] && tls=(-n -c "$WORK/tls/cert.pem" -k "$WORK/tls/key.pem")
+	[ -n "${TLS:-}" ] && tls=(-n -b "$WORK/tls/cert.pem" -c "$WORK/tls/cert.pem" -k "$WORK/tls/key.pem")
 	if [ "$n" -gt 1 ]; then
 		run "$1" "$2/sudo_sendlog" "${tls[@]}" -h 127.0.0.1 -p "$3" -t "$n" "$dir"
 	else
