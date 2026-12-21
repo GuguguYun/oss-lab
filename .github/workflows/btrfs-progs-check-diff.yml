@@ -18,6 +18,9 @@ on:
       limit:
         description: seconds per command
         default: "120"
+      args:
+        description: extra btrfs check options for every run, e.g. --mode=lowmem
+        default: ""
 
 jobs:
   diff:
@@ -48,18 +51,19 @@ jobs:
         env:
           DIRS: ${{ inputs.dirs }}
           LIMIT: ${{ inputs.limit }}
+          ARGS: ${{ inputs.args }}
         run: |
           sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w
           dirs=(); for d in $DIRS; do dirs+=("$PWD/base/tests/$d"); done
           mkdir diffs
           {
-            echo "### btrfs check output, base vs head"
+            echo "### btrfs check ${ARGS:+$ARGS }output, base vs head"
             echo
             for side in base head; do echo "- $side: $(git -C $side log -1 --format='%h %s')"; done
             echo
             echo "| image | check --readonly | check --repair --force | check after repair | base output |"
             echo "|---|---|---|---|---|"
-            W=/mnt/w LIMIT="$LIMIT" bash scripts/btrfs-check-diff.sh "$PWD/base" "$PWD/head" "$PWD/diffs" "${dirs[@]}"
+            W=/mnt/w LIMIT="$LIMIT" ARGS="$ARGS" bash scripts/btrfs-check-diff.sh "$PWD/base" "$PWD/head" "$PWD/diffs" "${dirs[@]}"
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
 

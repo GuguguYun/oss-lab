@@ -5,11 +5,12 @@
 # usage: btrfs-check-diff.sh <base build dir> <head build dir> <out dir> <image dir>...
 #   images: *.img / *.img.xz (btrfs-image dumps, restored with the base btrfs-image),
 #   *.raw / *.raw.xz; one table row per image on stdout, diffs saved in <out dir>.
-# env: W (scratch dir), LIMIT (seconds per command)
+# env: W (scratch dir), LIMIT (seconds per command), ARGS (extra check options, e.g. --mode=lowmem)
 set -u
 base=$1 head=$2 out=$3; shift 3
 W=${W:-/mnt/w}
 LIMIT=${LIMIT:-120}
+read -ra args <<< "${ARGS:-}"
 mkdir -p "$out" "$W/bin-base" "$W/bin-head"
 cp "$base/btrfs" "$W/bin-base/btrfs"
 cp "$head/btrfs" "$W/bin-head/btrfs"
@@ -41,9 +42,9 @@ for img in $(find "$@" \( -iname '*.img' -o -iname '*.img.xz' -o -iname '*.raw' 
 	total=$((total + 1))
 	for side in base head; do
 		cp --sparse=always "$W/orig" "$W/img"
-		run $side "$W/$side.ro" check --readonly "$W/img"
-		run $side "$W/$side.repair" check --repair --force "$W/img"
-		run $side "$W/$side.after" check --readonly "$W/img"
+		run $side "$W/$side.ro" check "${args[@]}" --readonly "$W/img"
+		run $side "$W/$side.repair" check "${args[@]}" --repair --force "$W/img"
+		run $side "$W/$side.after" check "${args[@]}" --readonly "$W/img"
 	done
 	cells=() bad=0
 	for step in ro repair after; do
