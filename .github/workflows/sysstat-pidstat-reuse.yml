@@ -30,7 +30,7 @@ jobs:
             git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
             git -C $side log -1 --format="$side: %H %s"
             (cd $side && CFLAGS="-O1 -g -fsanitize=address -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address" \
-              ./configure --disable-nls --disable-sensors --disable-pcp > ../$side-configure.log && make pidstat > ../$side-make.log)
+              ./configure --disable-nls --disable-sensors --disable-pcp --enable-debuginfo --disable-stripping > ../$side-configure.log && make pidstat > ../$side-make.log)
           done
           gcc -O2 -pthread -o scripts/sysstat/reuse scripts/sysstat/reuse.c
           sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
