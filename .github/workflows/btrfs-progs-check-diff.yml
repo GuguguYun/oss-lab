@@ -1,0 +1,73 @@
+name: btrfs-progs check output A/B
+
+# btrfs check of two builds on every test image of btrfs-progs (read-only, --repair on a
+# copy, read-only again), diffing the output, to show a change in check does not change it
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: kdave/btrfs-progs@devel
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        required: true
+      dirs:
+        description: image directories under tests/
+        default: "fsck-tests fuzz-tests"
+      limit:
+        description: seconds per command
+        default: "120"
+
+jobs:
+  diff:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf automake pkg-config gcc liblzo2-dev libzstd-dev \
+            libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev xz-utils
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && ./autogen.sh && ./configure --disable-documentation --disable-python) > $side-configure.log 2>&1 ||
+              { tail -50 $side-configure.log; exit 1; }
+            make -C $side -j "$(nproc)" btrfs btrfs-image > $side-make.log 2>&1 ||
+              { tail -50 $side-make.log; exit 1; }
+          done
+
+      - name: Diff check output
+        env:
+          DIRS: ${{ inputs.dirs }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          sudo mkdir -p /mnt/w && sudo chown "$USER" /mnt/w
+          dirs=(); for d in $DIRS; do dirs+=("$PWD/base/tests/$d"); done
+          mkdir diffs
+          {
+            echo "### btrfs check output, base vs head"
+            echo
+            for side in base head; do echo "- $side: $(git -C $side log -1 --format='%h %s')"; done
+            echo
+            echo "| image | check --readonly | check --repair --force | check after repair | base output |"
+            echo "|---|---|---|---|---|"
+            W=/mnt/w LIMIT="$LIMIT" bash scripts/btrfs-check-diff.sh "$PWD/base" "$PWD/head" "$PWD/diffs" "${dirs[@]}"
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-diff
+          path: |
+            results.md
+            diffs/
+          if-no-files-found: ignore
