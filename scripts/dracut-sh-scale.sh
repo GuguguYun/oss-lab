@@ -224,7 +224,6 @@ growth() {
 	else
 		printf -- -
 	fi
-	prev_t[$key]=$t
 }
 
 # readtime <log>: T (seconds), M (max RSS MB), RC from <log>.time of /usr/bin/time
@@ -250,6 +249,7 @@ run_dracut() {
 	[[ -s $out ]] || RC="$RC, no image"
 	printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' "$scenario" "$n" "$LABEL" "$T" "$M" "$RC" \
 		"$(check_image "$out")" "$(errors "$log.log")" "$(steps "$log.log")" "$(growth "$LABEL" "$T")"
+	prev_t[$LABEL]=$T
 	build_unprep "$n"
 	rm -f "$out"
 	((${T%.*} >= limit)) && stopped[$LABEL]=1
@@ -290,6 +290,7 @@ run_lsinitrd() {
 			esac
 			printf '| lsinitrd %s | %s | %s | %s | %s | %s | %s | %s | - | %s |\n' "$v" "$n" "$LABEL" "$T" "$M" "$RC" "$out" \
 				"$(wc -l < "$log.err") stderr lines" "$(growth "$v-$LABEL" "$T")"
+			prev_t[$v-$LABEL]=$T
 			((${T%.*} >= limit)) && stopped[$LABEL]=1
 		done
 	done
