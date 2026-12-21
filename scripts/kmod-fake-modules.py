@@ -14,6 +14,9 @@ Shapes:
   chain   module i imports one symbol of module i-1 (dependency depth N).
   ring    like chain, plus module 0 imports from module N-1 (one N-cycle).
   pairs   modules 2k and 2k+1 import from each other (N/2 two-cycles).
+
+--spec FILE writes exactly the graph in FILE instead, one module per line:
+  "name: dep dep ..." (imports in this order, each module exports name_sym0).
 """
 import argparse
 import os
@@ -84,7 +87,8 @@ def elf(modinfo, exports, imports, modversions):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="directory for the .ko files")
-    ap.add_argument("--count", type=int, required=True)
+    ap.add_argument("--count", type=int, default=0)
+    ap.add_argument("--spec", help="graph file, see above")
     ap.add_argument("--shape", default="groups", choices=["groups", "chain", "ring", "pairs"])
     ap.add_argument("--prefix", default="fk")
     ap.add_argument("--exports", type=int, default=4, help="exported symbols per module")
@@ -98,6 +102,28 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--order", help="append the relative paths to this modules.order file")
     a = ap.parse_args()
+
+    if a.spec:
+        order = []
+        os.makedirs(a.out, exist_ok=True)
+        with open(a.spec) as f:
+            for line in f:
+                if ":" not in line:
+                    continue
+                name, deps = line.split(":", 1)
+                name = name.strip()
+                modinfo = ["license=GPL", f"name={name}", "depends="]
+                imports = [f"{d}_sym0" for d in deps.split()]
+                rel = f"{name}.ko"
+                with open(os.path.join(a.out, rel), "wb") as o:
+                    o.write(elf(modinfo, [f"{name}_sym0"], imports, a.modversions))
+                order.append(rel)
+        if a.order:
+            base = os.path.basename(os.path.normpath(a.out))
+            with open(a.order, "a") as f:
+                for rel in order:
+                    f.write(f"{base}/{rel}\n")
+        return
 
     rnd = random.Random(a.seed)
     n = a.count

@@ -349,6 +349,83 @@ depmod-generic)
 		echo '```'
 	done
 	;;
+graphs)
+	# small hand-made dependency graphs around depmod's cycle report and
+	# modprobe -r's softdep handling; n = diamond depths after a cycle
+	LIMIT=60
+	mkdir -p "$WORK/log" "$WORK/spec"
+	errs() {
+		grep -v 'modules.builtin' "$WORK/log/$1.err" | head -6 | cut -c1-160 |
+			sed 's/|/\\|/g' | paste -sd'~' - | sed 's/~/<br>/g'
+	}
+	graph() {
+		local name=$1 spec=$WORK/spec/$1
+		base=$(tree "graph-$name" --spec "$spec")
+		for b in $(builds); do
+			bn=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "graph-$name-$bn" "$dir/depmod" -b "$base" "$KVER"
+			row "depmod graph" "$name" "$bn" "graph-$name-$bn" "$(errs "graph-$name-$bn")"
+		done
+	}
+	printf 'cya: cyb cyc\ncyb: cya\ncyc: cyd\ncyd: cyc\n' > "$WORK/spec/cycle-then-cycle"
+	graph cycle-then-cycle
+	for p in da xa ma za; do
+		printf '%s1: %s2 %s3\n%s2: %s1\n%s3: %s4\n%s4:\n' $p $p $p $p $p $p $p $p > "$WORK/spec/cycle-then-chain-$p"
+		graph "cycle-then-chain-$p"
+	done
+	printf 'sl1: sl1\n' > "$WORK/spec/self-loop"
+	graph self-loop
+	{
+		leaves=$(seq -f 'asl%g' 1 100 | paste -sd' ' -)
+		echo "asa: $leaves asb"
+		echo "asb: $leaves asc"
+		echo "asc: asa"
+		for l in $leaves; do echo "$l:"; done
+	} > "$WORK/spec/shared-leaves"
+	graph shared-leaves
+	for depth in "$@"; do
+		{
+			echo "dma: dmb dmx0"
+			echo "dmb: dma"
+			for i in $(seq 0 $((depth - 1))); do
+				echo "dmx$i: dmy$i dmz$i"
+				echo "dmy$i: dmx$((i + 1))"
+				echo "dmz$i: dmx$((i + 1))"
+			done
+			echo "dmx$depth:"
+		} > "$WORK/spec/diamonds-$depth"
+		graph "diamonds-$depth"
+	done
+
+	# modprobe -r with softdeps that point back (no root needed with -D or
+	# with remove commands)
+	base=$(tree "graph-softdep" --spec <(printf 'sdp:\nsdq:\n'))
+	for b in $(builds); do
+		dir=${b#*=}
+		clean_out "$base"
+		"$dir/depmod" -b "$base" "$KVER" 2> /dev/null
+		break
+	done
+	mkdir -p "$WORK/sdconf"
+	printf 'softdep sdp post: sdq\nsoftdep sdq post: sdp\n' > "$WORK/sdconf/mutual.conf"
+	printf 'softdep sdp post: sdp\n' > "$WORK/sdconf/self.conf"
+	printf 'remove sdp /bin/true\nremove sdq /bin/true\nsoftdep sdp post: sdq\nsoftdep sdq post: sdp\n' \
+		> "$WORK/sdconf/remove.conf"
+	printf 'softdep sdp pre: sdq\nsoftdep sdq pre: sdp\n' > "$WORK/sdconf/load.conf"
+	for c in mutual self remove load; do
+		args=(-r -D)
+		[ $c = remove ] && args=(-r -n -v)
+		[ $c = load ] && args=(-D)
+		for b in $(builds); do
+			bn=${b%%=*} dir=${b#*=}
+			run "sd-$c-$bn" "$dir/modprobe" -d "$base" -S "$KVER" -C "$WORK/sdconf/$c.conf" \
+				"${args[@]}" sdp
+			row "modprobe ${args[*]} sdp" "softdep $c" "$bn" "sd-$c-$bn" \
+				"$(head -3 "$WORK/log/sd-$c-$bn.out" | paste -sd' ' - | cut -c1-80) $(errs "sd-$c-$bn")"
+		done
+	done
+	;;
 elf-stats)
 	# __versions entries and undefined symbols of the real modules of the
 	# runner kernel and of Ubuntu's generic kernel (readelf on the
