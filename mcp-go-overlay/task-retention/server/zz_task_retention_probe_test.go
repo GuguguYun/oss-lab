@@ -34,7 +34,7 @@ func probeHeap() (heapMB float64, goroutines int) {
 	runtime.GC()
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	return float64(ms.HeapAlloc) / (1 << 20), runtime.NumGoroutine()
+	return float64(ms.HeapAlloc+ms.StackInuse) / (1 << 20), runtime.NumGoroutine()
 }
 
 func probeCounts(srv *MCPServer) (tasks, sessions int) {
@@ -113,7 +113,7 @@ func TestProbeTaskRetentionInProcess(t *testing.T) {
 					srv.HandleMessage(ctx, probeMsg(t, 3, "tasks/list", map[string]any{}))
 				}
 				perList := time.Since(start) / reps
-				t.Logf("RESULT inprocess %s sessions_ended=%d live_sessions=%d tasks_kept=%d heap_growth=%.1fMB goroutine_growth=%d tasks/list(empty session)=%v",
+				t.Logf("RESULT inprocess %s sessions_ended=%d live_sessions=%d tasks_kept=%d heap+stack_growth=%.1fMB goroutine_growth=%d tasks/list(empty session)=%v",
 					tc.name, n, sessions, tasks, heap-heap0, g-g0, perList)
 			}
 		})
@@ -186,6 +186,6 @@ func TestProbeTaskRetentionStreamableHTTP(t *testing.T) {
 	http.DefaultClient.CloseIdleConnections()
 	tasks, sessions := probeCounts(srv)
 	heap, g := probeHeap()
-	t.Logf("RESULT streamable-http stateful sessions_deleted=%d live_sessions=%d tasks_kept=%d heap_growth=%.1fMB goroutine_growth=%d",
+	t.Logf("RESULT streamable-http stateful sessions_deleted=%d live_sessions=%d tasks_kept=%d heap+stack_growth=%.1fMB goroutine_growth=%d",
 		n, sessions, tasks, heap-heap0, g-g0)
 }
