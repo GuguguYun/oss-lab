@@ -1,0 +1,61 @@
+name: util-linux lsfd A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+      specs:
+        description: "<processes>x<fds per process> list"
+        default: "10x1000 100x5000 10x50000"
+      rounds:
+        description: runs of each build per command
+        default: "5"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            meson setup $side/build $side --buildtype=release -Dbuild-python=disabled > $side-meson.log
+            ninja -C $side/build lsfd > $side-ninja.log
+          done
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+
+      - name: Benchmark
+        run: |
+          {
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo
+            sudo scripts/lsfd-ab.sh "$PWD/base/build/lsfd" "$PWD/head/build/lsfd" "$PWD/out" \
+              ${{ inputs.rounds }} ${{ inputs.specs }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          sudo chmod -R a+r out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: |
+            results.md
+            out/*.diff
