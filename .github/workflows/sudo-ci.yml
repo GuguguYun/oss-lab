@@ -140,8 +140,13 @@ jobs:
           name: codeql-sarif-${{ matrix.language }}
           path: sarif-results
 
+  # CIFuzz's build_fuzzers action finds the project source by looking for
+  # the workflow's own commit (an oss-lab commit) under /src, so it cannot
+  # build another repo.  Do what it does by hand: build the oss-fuzz
+  # "sudoers" project with the checked out source, run check_build, then
+  # fuzz every target for an equal share of fuzz_seconds.
   cifuzz:
-    name: CIFuzz
+    name: CIFuzz (oss-fuzz sudoers, ASan)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -150,25 +155,36 @@ jobs:
           ref: ${{ inputs.ref }}
           path: sudo
       - name: Show commit
-        run: git -C sudo log -1 --format='%H %s'
-      - name: Build Fuzzers
-        id: build
-        uses: google/oss-fuzz/infra/cifuzz/actions/build_fuzzers@master
+        run: git -C sudo log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build fuzzers
+        run: |
+          git clone -q --depth 1 https://github.com/google/oss-fuzz.git
+          cd oss-fuzz
+          python3 infra/helper.py build_image --pull sudoers
+          python3 infra/helper.py build_fuzzers --sanitizer address sudoers "$GITHUB_WORKSPACE/sudo"
+          python3 infra/helper.py check_build --sanitizer address sudoers
+      - name: Run fuzzers
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds }}
+        run: |
+          cd oss-fuzz
+          targets=$(find build/out/sudoers -maxdepth 1 -type f -name 'fuzz_*' -perm -u+x -printf '%f\n' | sort)
+          n=$(echo "$targets" | wc -l)
+          per=$(( FUZZ_SECONDS / n )); [ "$per" -lt 30 ] && per=30
+          echo "fuzz targets: $n, $per s each" | tee -a "$GITHUB_STEP_SUMMARY"
+          fail=0
+          mkdir -p ../crashes
+          for t in $targets; do
+            if python3 infra/helper.py run_fuzzer sudoers "$t" -- -max_total_time="$per" -artifact_prefix=/out/ > "../crashes/$t.log" 2>&1; then
+              echo "- $t: ok ($(grep -oE '#[0-9]+ *DONE.*' "../crashes/$t.log" | tail -1))" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "- $t: FAILED" >> "$GITHUB_STEP_SUMMARY"; tail -60 "../crashes/$t.log"; fail=1
+            fi
+          done
+          cp build/out/sudoers/crash-* build/out/sudoers/leak-* build/out/sudoers/timeout-* ../crashes/ 2>/dev/null || true
+          exit $fail
+      - uses: actions/upload-artifact@v6
+        if: always()
         with:
-          oss-fuzz-project-name: 'sudoers'
-          language: c
-          project-src-path: ${{ github.workspace }}/sudo
-          keep-unaffected-fuzz-targets: true
-      - name: Run Fuzzers
-        uses: google/oss-fuzz/infra/cifuzz/actions/run_fuzzers@master
-        with:
-          oss-fuzz-project-name: 'sudoers'
-          language: c
-          fuzz-seconds: ${{ inputs.fuzz_seconds }}
-          output-sarif: true
-      - name: Upload Crash
-        uses: actions/upload-artifact@v6
-        if: failure() && steps.build.outcome == 'success'
-        with:
-          name: artifacts
-          path: ./out/artifacts
+          name: fuzz-logs
+          path: crashes
