@@ -1,0 +1,118 @@
+name: logrotate scale
+
+on:
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: "space-separated label=<owner/repo>@<ref> builds, timed on the same machine"
+        default: "main=logrotate/logrotate@main pr734=gcccai/logrotate@perf-fix-quadratic-scaling"
+      ubuntu:
+        description: also time the logrotate package of the runner's Ubuntu
+        type: boolean
+        default: true
+      scenarios:
+        description: JSON list of scenarios (glob dateext olddir unlimited snippets state state-expired dryrun shared nonforce)
+        default: '["glob","dateext","olddir","unlimited","snippets","state","state-expired","dryrun","shared","nonforce"]'
+      sizes:
+        description: number of log files
+        default: "10000 25000 50000 100000"
+      state_sizes:
+        description: number of state file entries for the state and state-expired scenarios
+        default: "100000 200000 400000 800000"
+      limit:
+        description: stop growing a build once one run takes longer than this (seconds)
+        default: "300"
+      profile_n:
+        description: size for the strace/perf profile of every build (0 = no profile)
+        default: "10000"
+
+jobs:
+  scale:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenarios) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      BUILDS: ${{ inputs.builds }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q automake libacl1-dev libpopt-dev libselinux1-dev logrotate strace time
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 || true
+
+      - name: Build
+        run: |
+          : > bins.txt
+          for spec in $BUILDS; do
+            label=${spec%%=*}
+            src=${spec#*=}
+            git clone -q --depth 1 --branch "${src#*@}" "https://github.com/${src%@*}.git" "src-$label"
+            git -C "src-$label" log -1 --format="$label: %H %s" | tee -a commits.txt
+            (cd "src-$label" && ./autogen.sh && ./configure --disable-silent-rules CFLAGS="-O2 -g -fno-omit-frame-pointer" && make -j"$(nproc)") \
+              > "build-$label.log" 2>&1 || { tail -50 "build-$label.log"; exit 1; }
+            echo "$label=$PWD/src-$label/logrotate" >> bins.txt
+          done
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            echo "ubuntu: $(/usr/sbin/logrotate --version 2>&1 | head -1) ($(dpkg-query -W -f '${Version}' logrotate))" | tee -a commits.txt
+            echo "ubuntu=/usr/sbin/logrotate" >> bins.txt
+          fi
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          df -h "$RUNNER_TEMP"
+          command -v perf || echo "no perf"
+
+      - name: Benchmark
+        env:
+          WORK: ${{ runner.temp }}/lr
+          SIZES: ${{ inputs.sizes }}
+          STATE_SIZES: ${{ inputs.state_sizes }}
+        run: |
+          sizes=$SIZES
+          case $SCENARIO in state | state-expired) sizes=$STATE_SIZES ;; esac
+          {
+            echo "### logrotate scenario: $SCENARIO"
+            echo
+            sed 's/^/- /' commits.txt
+            echo
+            echo "| scenario | N | build | time (s) | max RSS (MB) | exit | check | error lines (first) | growth vs previous N |"
+            echo "|---|---|---|---|---|---|---|---|---|"
+            # shellcheck disable=SC2046
+            scripts/logrotate-scale.sh -l "${{ inputs.limit }}" "$SCENARIO" "$sizes" $(cat bins.txt)
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Profile
+        if: inputs.profile_n != '0'
+        env:
+          WORK: ${{ runner.temp }}/lr
+        run: |
+          {
+            echo
+            echo "### profile ($SCENARIO, n=${{ inputs.profile_n }})"
+            echo
+            # shellcheck disable=SC2046
+            scripts/logrotate-profile.sh "$SCENARIO" "${{ inputs.profile_n }}" $(cat bins.txt)
+          } | tee profile.md
+          cat profile.md >> results.md
+          cat profile.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logrotate-${{ matrix.scenario }}
+          path: |
+            results.md
+            commits.txt
+            logs/
+            profile/*.strace
