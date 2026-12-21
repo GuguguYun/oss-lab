@@ -1,0 +1,297 @@
+#!/bin/bash
+# kmod at scale: time depmod / modprobe / modinfo / lsmod of several builds on
+# the same fake module trees and print markdown table rows.
+#
+# usage: kmod-scale.sh <test> <n>...
+#   BUILDS="name=bindir ..."  bindir holds depmod, modprobe, modinfo, lsmod
+#   WORK=<dir>                scratch space (one tree per test and size)
+#   GEN=<path to kmod-fake-modules.py>
+#   LIMIT=<seconds per command, default 600>
+#
+# Rows: | test | n | build | seconds | max RSS (MB) | exit | stderr lines | output |
+set -u
+
+KVER=6.0.0-fake
+LIMIT=${LIMIT:-600}
+test=$1
+shift
+
+# run <tag> <cmd...>: time one command, keep stdout/stderr under $WORK/log
+run() {
+	local tag=$1
+	shift
+	mkdir -p "$WORK/log"
+	/usr/bin/time -f '%e %M' -o "$WORK/log/$tag.time" timeout "$LIMIT" "$@" \
+		> "$WORK/log/$tag.out" 2> "$WORK/log/$tag.err"
+	echo $? > "$WORK/log/$tag.rc"
+}
+
+# row <test> <n> <build> <tag> <output description>
+row() {
+	local t s m rc errl
+	t=$(tail -1 "$WORK/log/$4.time")
+	s=${t% *}
+	m=$(( ${t#* } / 1024 ))
+	rc=$(cat "$WORK/log/$4.rc")
+	[ "$rc" = 124 ] && s=">$LIMIT (timeout)"
+	errl=$(wc -l < "$WORK/log/$4.err")
+	echo "| $1 | $2 | $3 | $s | $m | $rc | $errl | $5 |"
+}
+
+# tree <name> <generator args...>: fake /lib/modules/$KVER below $WORK/<name>
+tree() {
+	local base=$WORK/$1
+	shift
+	if [ ! -d "$base" ]; then
+		mkdir -p "$base/lib/modules/$KVER/kernel"
+		python3 -I "$GEN" --out "$base/lib/modules/$KVER/kernel/fake" \
+			--order "$base/lib/modules/$KVER/modules.order.tmp" "$@"
+		sed 's|^|kernel/|' "$base/lib/modules/$KVER/modules.order.tmp" \
+			> "$base/lib/modules/$KVER/modules.order"
+		rm -f "$base/lib/modules/$KVER/modules.order.tmp"
+	fi
+	echo "$base"
+}
+
+clean_out() {
+	find "$1/lib/modules/$KVER" -maxdepth 1 -name 'modules.*' ! -name modules.order \
+		! -name modules.builtin ! -name modules.builtin.modinfo -delete
+}
+
+depsum() {
+	local f=$1/lib/modules/$KVER/modules.dep
+	if [ -f "$f" ]; then
+		echo "dep $(du -h "$f" | cut -f1) $(wc -l < "$f") lines md5 $(sort "$f" | md5sum | cut -c1-8)"
+	else
+		echo "no modules.dep"
+	fi
+}
+
+builds() {
+	for b in $BUILDS; do echo "$b"; done
+}
+
+case $test in
+depmod-groups | depmod-modversions)
+	# full depmod, then depmod -A with nothing changed
+	for n in "$@"; do
+		extra=()
+		[ "$test" = depmod-modversions ] && extra=(--modversions)
+		base=$(tree "$test-$n" --count "$n" --shape groups "${extra[@]}")
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "$test-$n-$name" "$dir/depmod" -b "$base" "$KVER"
+			row "$test" "$n" "$name" "$test-$n-$name" "$(depsum "$base")"
+			run "$test-$n-$name-A" "$dir/depmod" -A -b "$base" "$KVER"
+			row "$test -A" "$n" "$name" "$test-$n-$name-A" "-"
+		done
+	done
+	;;
+depmod-wide)
+	# 200 modules that each import n symbols out of 50 x 400 exported (with
+	# __versions, so libkmod pairs every undefined symbol with its CRC)
+	for n in "$@"; do
+		base=$(tree "$test-$n" --count 250 --shape groups --core 50 --exports 400 \
+			--core-imports "$n" --imports 0 --group 1 --aliases 1 --modversions)
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "$test-$n-$name" "$dir/depmod" -b "$base" "$KVER"
+			row "$test" "$n" "$name" "$test-$n-$name" "$(depsum "$base")"
+		done
+	done
+	;;
+depmod-chain | depmod-ring | depmod-pairs)
+	shape=${test#depmod-}
+	for n in "$@"; do
+		base=$(tree "$test-$n" --count "$n" --shape "$shape" --aliases 1 --exports 1)
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "$test-$n-$name" "$dir/depmod" -b "$base" "$KVER"
+			row "$test" "$n" "$name" "$test-$n-$name" \
+				"$(depsum "$base"), stderr $(du -h "$WORK/log/$test-$n-$name.err" | cut -f1)"
+			if [ "$shape" = chain ]; then
+				last=fk$((n - 1))
+				run "$test-$n-$name-D" "$dir/modprobe" -d "$base" -S "$KVER" -C /dev/null \
+					--show-depends "$last"
+				row "modprobe -D tail" "$n" "$name" "$test-$n-$name-D" \
+					"$(wc -l < "$WORK/log/$test-$n-$name-D.out") lines"
+				run "$test-$n-$name-I" "$dir/modinfo" -b "$base" -k "$KVER" "$last"
+				row "modinfo tail" "$n" "$name" "$test-$n-$name-I" \
+					"$(wc -l < "$WORK/log/$test-$n-$name-I.out") lines"
+			fi
+		done
+	done
+	;;
+modprobe-config)
+	# n lines each of alias / options / blacklist / softdep / install in
+	# modprobe.d, on a 10000-module tree
+	base=$(tree "modprobe-base" --count 10000 --shape groups)
+	for b in $(builds); do
+		dir=${b#*=}
+		clean_out "$base"
+		"$dir/depmod" -b "$base" "$KVER"
+		break
+	done
+	for kind in alias options blacklist softdep install; do
+		for n in "$@"; do
+			conf=$WORK/conf-$kind-$n
+			mkdir -p "$conf"
+			python3 -I - "$conf/big.conf" "$kind" "$n" <<-'EOF'
+				import sys
+				path, kind, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+				with open(path, "w") as f:
+				    for i in range(n):
+				        m = i % 10000
+				        if kind == "alias":
+				            f.write(f"alias cfgalias{i} fk{m}\n")
+				        elif kind == "options":
+				            f.write(f"options fk{m} p{i}=1\n")
+				        elif kind == "blacklist":
+				            f.write(f"blacklist fk{m}\n")
+				        elif kind == "softdep":
+				            f.write(f"softdep fk{m} pre: fk{(m + 1) % 10000} post: fk{(m + 2) % 10000}\n")
+				        elif kind == "install":
+				            f.write(f"install fk{m} /bin/true {i}\n")
+			EOF
+			last=fk9999
+			[ "$kind" = alias ] && last=cfgalias$((n - 1))
+			for b in $(builds); do
+				name=${b%%=*} dir=${b#*=}
+				run "cfg-$kind-$n-$name-c" "$dir/modprobe" -d "$base" -S "$KVER" -C "$conf" -c
+				row "modprobe -c ($kind)" "$n" "$name" "cfg-$kind-$n-$name-c" \
+					"$(wc -l < "$WORK/log/cfg-$kind-$n-$name-c.out") lines"
+				run "cfg-$kind-$n-$name-D" "$dir/modprobe" -d "$base" -S "$KVER" -C "$conf" \
+					--show-depends "$last"
+				row "modprobe -D ($kind)" "$n" "$name" "cfg-$kind-$n-$name-D" \
+					"$(wc -l < "$WORK/log/cfg-$kind-$n-$name-D.out") lines"
+				if [ "$kind" = alias ]; then
+					run "cfg-$kind-$n-$name-R" "$dir/modprobe" -d "$base" -S "$KVER" -C "$conf" \
+						-R "$last"
+					row "modprobe -R ($kind)" "$n" "$name" "cfg-$kind-$n-$name-R" \
+						"$(cat "$WORK/log/cfg-$kind-$n-$name-R.out" | head -1)"
+				fi
+			done
+		done
+	done
+	;;
+depmod-config)
+	# n override / external lines in depmod.d on a 10000-module tree
+	base=$(tree "depmodcfg-base" --count 10000 --shape groups)
+	for kind in override search; do
+		for n in "$@"; do
+			conf=$WORK/dconf-$kind-$n
+			mkdir -p "$conf"
+			python3 -I - "$conf/big.conf" "$kind" "$n" <<-'EOF'
+				import sys
+				path, kind, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+				with open(path, "w") as f:
+				    if kind == "search":
+				        f.write("search " + " ".join(f"s{i}" for i in range(n)) + " built-in\n")
+				    else:
+				        for i in range(n):
+				            f.write(f"override fk{i % 10000} * kernel/fake/d{i % 100}\n")
+			EOF
+			for b in $(builds); do
+				name=${b%%=*} dir=${b#*=}
+				clean_out "$base"
+				run "dcfg-$kind-$n-$name" "$dir/depmod" -C "$conf" -b "$base" "$KVER"
+				row "depmod.d ($kind)" "$n" "$name" "dcfg-$kind-$n-$name" "$(depsum "$base")"
+			done
+		done
+	done
+	;;
+modinfo-many)
+	# one modinfo call with n module names
+	base=$(tree "modinfo-base" --count 100000 --shape groups)
+	for b in $(builds); do
+		dir=${b#*=}
+		clean_out "$base"
+		"$dir/depmod" -b "$base" "$KVER"
+		break
+	done
+	for n in "$@"; do
+		mapfile -t mods < <(seq 0 $((n - 1)) | sed 's/^/fk/')
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			run "modinfo-$n-$name" "$dir/modinfo" -b "$base" -k "$KVER" -F alias "${mods[@]}"
+			row "modinfo -F alias" "$n" "$name" "modinfo-$n-$name" \
+				"$(wc -l < "$WORK/log/modinfo-$n-$name.out") lines"
+		done
+	done
+	;;
+lsmod)
+	# fake /proc/modules + /sys/module with n loaded modules (needs root;
+	# run under unshare -m)
+	for n in "$@"; do
+		root=$WORK/lsmod-$n
+		mkdir -p "$root/sys"
+		python3 -I - "$root" "$n" <<-'EOF'
+			import os, sys
+			root, n = sys.argv[1], int(sys.argv[2])
+			with open(os.path.join(root, "modules"), "w") as f:
+			    for i in range(n):
+			        users = ",".join(f"lm{j}" for j in range(i + 1, min(i + 4, n))) or "-"
+			        f.write(f"lm{i} {4096 + i} {min(3, n - i - 1)} {users}, Live 0x0000000000000000\n")
+			for i in range(n):
+			    d = os.path.join(root, "sys", f"lm{i}")
+			    os.makedirs(os.path.join(d, "holders"), exist_ok=True)
+			    with open(os.path.join(d, "coresize"), "w") as f:
+			        f.write(f"{4096 + i}\n")
+			    with open(os.path.join(d, "refcnt"), "w") as f:
+			        f.write("0\n")
+			    with open(os.path.join(d, "initstate"), "w") as f:
+			        f.write("live\n")
+		EOF
+		mount --bind "$root/modules" /proc/modules
+		mount --bind "$root/sys" /sys/module
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			run "lsmod-$n-$name" "$dir/lsmod"
+			row "lsmod" "$n" "$name" "lsmod-$n-$name" \
+				"$(wc -l < "$WORK/log/lsmod-$n-$name.out") lines"
+		done
+		umount /sys/module
+		umount /proc/modules
+	done
+	;;
+depmod-real)
+	# the runner kernel's own modules, copied n times (copy k renames every
+	# module to <name>_c<k>, so the copies are distinct modules exporting the
+	# same symbols)
+	src=/lib/modules/$(uname -r)
+	for n in "$@"; do
+		base=$WORK/real-$n
+		if [ ! -d "$base" ]; then
+			mkdir -p "$base/lib/modules/$KVER"
+			cp -a "$src/kernel" "$base/lib/modules/$KVER/kernel"
+			cp "$src/modules.order" "$src/modules.builtin" "$src/modules.builtin.modinfo" \
+				"$base/lib/modules/$KVER/" 2> /dev/null
+			for k in $(seq 2 "$n"); do
+				(cd "$src/kernel" && find . -name '*.ko*' -print0) |
+					while IFS= read -r -d '' f; do
+						d=$base/lib/modules/$KVER/copy$k/${f%/*}
+						b=${f##*/}
+						mkdir -p "$d"
+						cp "$src/kernel/$f" "$d/${b%%.ko*}_c$k.ko${b#*.ko}"
+					done
+			done
+		fi
+		count=$(find "$base/lib/modules/$KVER" -name '*.ko*' | wc -l)
+		for b in $(builds); do
+			name=${b%%=*} dir=${b#*=}
+			clean_out "$base"
+			run "real-$n-$name" "$dir/depmod" -b "$base" "$KVER"
+			row "depmod real x$n" "$count" "$name" "real-$n-$name" "$(depsum "$base")"
+			run "real-$n-$name-A" "$dir/depmod" -A -b "$base" "$KVER"
+			row "depmod real x$n -A" "$count" "$name" "real-$n-$name-A" "-"
+		done
+	done
+	;;
+*)
+	echo "unknown test $test" >&2
+	exit 2
+	;;
+esac

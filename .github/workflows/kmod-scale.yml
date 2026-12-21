@@ -1,0 +1,128 @@
+name: kmod at scale A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: kmod-project/kmod@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: kmod-project/kmod@master
+      plan:
+        description: "<test>:<sizes>;... (tests of scripts/kmod-scale.sh)"
+        default: "depmod-groups:10000 25000 50000 100000;depmod-modversions:10000 25000 50000 100000;depmod-wide:500 1000 2000 4000;depmod-chain:1000 2000 4000 8000;depmod-ring:1000 2000 4000 8000;depmod-pairs:10000 25000 50000 100000;modprobe-config:10000 25000 50000 100000;depmod-config:1000 10000 50000;modinfo-many:1000 2500 5000 10000;lsmod:1000 2500 5000 10000;depmod-real:1 2 4"
+      ubuntu:
+        description: also time the kmod that ships with the runner (Ubuntu 24.04)
+        type: boolean
+        default: true
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {test: .[0], sizes: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
+            zlib1g-dev libssl-dev time
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            meson setup $side/build $side --buildtype=release -Dmanpages=false -Ddocs=false \
+              -Dbuild-tests=false -Dmbedtls=disabled > $side-meson.log
+            ninja -C $side/build > $side-ninja.log
+            ls -l $side/build/depmod $side/build/modprobe
+          done
+          mkdir ubuntu-bin
+          for t in depmod modprobe modinfo lsmod; do ln -s "$(command -v kmod)" ubuntu-bin/$t; done
+          ubuntu-bin/depmod --version
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          free -m
+          find /lib/modules/$(uname -r) -name '*.ko*' | wc -l
+
+      - name: Benchmark
+        env:
+          TEST: ${{ matrix.test }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          builds="base=$PWD/base/build head=$PWD/head/build"
+          [ "${{ inputs.ubuntu }}" = true ] && builds="$builds ubuntu=$PWD/ubuntu-bin"
+          mkdir work
+          {
+            echo "### $TEST"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD)), ubuntu: $(ubuntu-bin/depmod --version | head -1)"
+            echo
+            echo "| test | n | build | seconds | max RSS (MB) | exit | stderr lines | output |"
+            echo "|---|---|---|---|---|---|---|---|"
+            if [ "$TEST" = lsmod ]; then
+              sudo env BUILDS="$builds" WORK="$PWD/work" GEN="$PWD/scripts/kmod-fake-modules.py" \
+                unshare -m --propagation private bash scripts/kmod-scale.sh "$TEST" $SIZES
+            else
+              BUILDS="$builds" WORK="$PWD/work" GEN="$PWD/scripts/kmod-fake-modules.py" \
+                bash scripts/kmod-scale.sh "$TEST" $SIZES
+            fi
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stderr samples
+        if: always()
+        run: |
+          mkdir -p samples
+          [ -d work/log ] || exit 0
+          for f in work/log/*.err; do
+            [ -s "$f" ] || continue
+            { echo "== $f ($(wc -l < "$f") lines)"; head -20 "$f"; } >> samples/stderr.txt
+          done
+          [ -f samples/stderr.txt ] && head -c 200000 samples/stderr.txt > samples/stderr-head.txt
+          sudo chown -R "$(id -u)" work || true
+          {
+            echo
+            echo "<details><summary>stderr samples</summary>"
+            echo
+            echo '```'
+            head -c 30000 samples/stderr.txt 2>/dev/null
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.test }}
+          path: |
+            results.md
+            samples/stderr-head.txt
