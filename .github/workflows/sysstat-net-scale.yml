@@ -1,0 +1,95 @@
+name: sysstat net scale A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      counts:
+        description: dummy interfaces
+        default: "1000 2000 4000 8000"
+      records:
+        description: intervals per data file (1 s apart)
+        default: "30"
+      churn:
+        description: also collect a file where a new interface shows up every second
+        default: "yes"
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ubuntu sysstat and PCP libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q sysstat time pcp libpcp3-dev libpcp-import1-dev
+          dpkg -s sysstat | grep '^Version'
+          # Keep collectors from scanning the dummy interfaces in the background.
+          for u in sysstat sysstat-collect.timer sysstat-summary.timer pmcd pmlogger pmie pmproxy \
+            pmlogger_daily.timer pmlogger_check.timer pmie_daily.timer pmie_check.timer \
+            pmlogger_farm pmie_farm; do
+            sudo systemctl disable --now $u 2> /dev/null || true
+          done
+          pgrep -a 'pm|sadc' || true
+
+      - name: Build baseline and candidate
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && ./configure --disable-nls --disable-sensors sa_lib_dir="$PWD" > ../$side-configure.log &&
+              make sar sadc sadf > ../$side-make.log)
+            grep -i 'pcp' $side-configure.log
+          done
+
+      - name: Show system
+        run: |
+          uname -a
+          nproc
+          free -m
+          sudo modprobe dummy
+          cat /proc/net/dev
+
+      - name: Benchmark
+        run: |
+          {
+            echo "### sar / sadf with N dummy network interfaces"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD)), system: $(dpkg-query -W -f '${Version}' sysstat), kernel: $(uname -r), ${{ inputs.records }} intervals per file. base reads the file written by head's sadc."
+            echo
+            echo "| N | build | file | command | time (s) | exit | output lines | max RSS (MB) |"
+            echo "|---|---|---|---|---|---|---|---|"
+            for n in ${{ inputs.counts }}; do
+              scripts/sysstat/net-scale.sh $n ${{ inputs.records }} ${{ inputs.churn }} \
+                system=system base=$PWD/base head=$PWD/head || true
+            done
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Compare base and head output
+        if: always()
+        run: |
+          for f in out/*/head-*.out; do
+            b=${f/\/head-/\/base-}
+            [ -f "$b" ] || continue
+            cmp -s "$f" "$b" && echo "same: $f" || echo "DIFFERENT: $f"
+          done | tee compare.txt
+          ls -l out/*/*.sa | awk '{ print $5, $9 }'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            results.md
+            compare.txt
+            *-configure.log
+            *-make.log
