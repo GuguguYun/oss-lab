@@ -1,0 +1,36 @@
+name: util-linux lsfd columns
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "lsfd to check <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex
+
+      - name: Build lsfd
+        run: |
+          spec="${{ inputs.build }}"
+          git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" ul
+          git -C ul log -1 --format='%H %s'
+          meson setup ul/build ul --buildtype=debugoptimized -Dbuild-python=disabled > meson.log
+          ninja -C ul/build lsfd > ninja.log
+
+      - name: Check columns
+        run: |
+          {
+            echo "lsfd: ${{ inputs.build }} ($(git -C ul rev-parse --short HEAD))"
+            echo
+            sudo scripts/lsfd-columns.sh "$PWD/ul/build/lsfd"
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
