@@ -406,6 +406,45 @@ a="""""
 EOF
 }
 
+# binaries whose RUNPATH expands $ORIGIN / $LIB more than once
+runpath() {
+        local r=$W/rp p i rp
+        rm -rf "$r"
+        p=$r
+        for ((i = 0; i < 20; i++)); do p=$p/long-directory-name-$i; done
+        mkdir -p "$p/bin" "$p/b"
+        echo 'int foo(void) { return 1; }' > "$r/foo.c"
+        echo 'int foo(void); int main(void) { return foo() - 1; }' > "$r/m.c"
+        gcc -shared -fPIC -Wl,-soname,libfoo.so.1 -o "$p/b/libfoo.so.1" "$r/foo.c"
+        i=0
+        while IFS= read -r rp; do
+                i=$((i + 1))
+                gcc -o "$p/bin/m$i" "$r/m.c" -L"$p/b" -l:libfoo.so.1 -Wl,--enable-new-dtags,-rpath,"$rp"
+                note "runpath m$i: '$rp' -> ld.so: $(ldd "$p/bin/m$i" | grep libfoo)"
+                for kv in $(builds); do
+                        b=${kv%%=*} d=${kv#*=}
+                        run "rp$i" 1 "$b" - "$d/dracut-install" -n -l "$p/bin/m$i"
+                        grep -q "$p/b/libfoo.so.1" "$W/log/$TEST-rp$i-1-$b.out" || note "runpath m$i $b: libfoo.so.1 not in the output: $(grep -m1 -i error "$W/log/$TEST-rp$i-1-$b.err")"
+                done
+        done << 'EOF2'
+$ORIGIN/../b
+$ORIGIN/../a:$ORIGIN/../b
+${ORIGIN}/../a:${ORIGIN}/../b
+$ORIGIN/../$LIB:$ORIGIN/../b
+$ORIGIN/x:$ORIGIN/y:$ORIGIN/z:$ORIGIN/../b
+EOF2
+        # real ELF files on the runner with two or more variables in R(UN)PATH
+        scanelf -BRF '%r %F' /usr /opt 2> /dev/null | awk '{ r = $1; if (gsub(/\$/, "", r) >= 2) print $2 }' > "$W/rp-real.list"
+        note "real ELF files with 2+ variables in R(UN)PATH: $(wc -l < "$W/rp-real.list")"
+        head -5 "$W/rp-real.list" | while read -r f; do note "  $f: $(readelf -d "$f" | grep -oE 'R(UN)?PATH.*')"; done
+        mapfile -t real < <(head -100 "$W/rp-real.list")
+        [ ${#real[@]} -gt 0 ] || return 0
+        for kv in $(builds); do
+                b=${kv%%=*} d=${kv#*=}
+                run rp-real "${#real[@]}" "$b" - "$d/dracut-install" -n -l -a "${real[@]}"
+        done
+}
+
 # the upstream extractinitrd test of each tree, with that tree's binary
 t83() {
         for kv in $(builds); do
@@ -419,6 +458,7 @@ t83() {
 
 case $TEST in
         t83) t83 ;;
+        runpath) runpath ;;
         mod-real) mod_real ;;
         mod-fake) mod_fake "$@" ;;
         fw) fw "$@" ;;

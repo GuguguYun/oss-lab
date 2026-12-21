@@ -48,7 +48,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q build-essential pkg-config libkmod-dev kmod cpio zstd lz4 lzop \
-            bzip2 xz-utils strace time
+            bzip2 xz-utils strace time pax-utils
           apt-get download dracut-core
           dpkg -x dracut-core_*.deb ubuntu-root
           ls -l ubuntu-root/usr/lib/dracut/ | head -40
