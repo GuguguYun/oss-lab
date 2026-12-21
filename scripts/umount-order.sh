@@ -7,7 +7,10 @@
 # real with head, and build the same tree again in a new namespace and
 # umount it for real with base.
 # Run as root: umount-order.sh <base-bindir> <head-bindir> <outdir> <ops> <seed>...
+# UMOUNT_REAL_OPTS are the options of the real umount (default -R).
 set -u
+
+REAL_OPTS=${UMOUNT_REAL_OPTS:--R}
 
 here=$(dirname "$(readlink -f "$0")")
 
@@ -68,7 +71,7 @@ scenario() {
 real() {
 	local side=$1 bin=$2 s e rc left
 	s=$(date +%s%N)
-	"$bin/umount" -R "$ROOT" > "$DIR/real.$side.raw" 2>&1; rc=$?
+	"$bin/umount" $REAL_OPTS "$ROOT" > "$DIR/real.$side.raw" 2>&1; rc=$?
 	e=$(date +%s%N)
 	left=$(awk -v r="$ROOT" '$5 == r || index($5, r "/") == 1' /proc/self/mountinfo | wc -l)
 	echo "$rc $(( (e - s) / 1000000 )) $left" > "$DIR/real.$side.rc"
@@ -185,7 +188,7 @@ done
 	echo "|---|---|---|---|---|---|---|---|---|"
 	cat "$out/scenarios.md"
 	echo
-	echo "### Real umount -R of the root"
+	echo "### Real umount $REAL_OPTS of the root"
 	echo
 	echo "head umounts the tree above; base umounts the same tree built again with the same seed in a new namespace (same tree = equal mountinfo without mount IDs). umount -R stops at the first failed umount."
 	echo

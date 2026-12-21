@@ -15,6 +15,9 @@ on:
       mounts:
         description: random mount operations per tree
         default: "2000"
+      real_opts:
+        description: umount options for the real umount of the root (e.g. -R or -Rl)
+        default: "-R"
 
 jobs:
   compare:
@@ -48,10 +51,11 @@ jobs:
       - name: Compare
         run: |
           {
-            echo "base: ${{ inputs.base }} ($(git -C base rev-parse HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse HEAD)), kernel $(uname -r)"
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse HEAD)), kernel $(uname -r), real umount: umount ${{ inputs.real_opts }}"
             echo
           } > header.md
-          sudo scripts/umount-order.sh "$PWD/base/build" "$PWD/head/build" "$PWD/out" \
+          sudo UMOUNT_REAL_OPTS="${{ inputs.real_opts }}" \
+            scripts/umount-order.sh "$PWD/base/build" "$PWD/head/build" "$PWD/out" \
             "${{ inputs.mounts }}" ${{ inputs.seeds }}
           sudo chmod -R a+rX out
           cat header.md out/summary.md | tee "$GITHUB_STEP_SUMMARY"
