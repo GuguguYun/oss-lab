@@ -154,6 +154,16 @@ kernel_listing() {
 	done
 }
 
+# check --skip-qgroup-accounting of $W/img; older btrfs (Ubuntu 24.04's 6.6.3) only prints the usage
+check_skip_qgroup() {
+	local side=$1 n=$2 b=${bin[$1]}
+	if "$b/btrfs" check --help 2>&1 | grep -q -e --skip-qgroup-accounting; then
+		t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
+	else
+		note check-skip-qgroup "$n" "$side" "this btrfs has no --skip-qgroup-accounting"
+	fi
+}
+
 offline_checks() {
 	local n=$1
 	for side in "${sides[@]}"; do
@@ -310,7 +320,7 @@ for n in $sizes; do
 		for side in "${sides[@]}"; do
 			b=${bin[$side]}
 			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
-			[ $test = qgroup-check ] && t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
+			[ $test = qgroup-check ] && check_skip_qgroup "$side" "$n"
 		done ;;
 	qgroup-verify)
 		# n read-only snapshots of src (${QFILES:-100000} files of 4 KiB), added between sizes,
@@ -351,10 +361,13 @@ for n in $sizes; do
 		round=$((round + 1))
 		"${bin[$first]}/btrfs" quota rescan -w "$W/mnt" > /dev/null
 		sync; umount "$W/mnt"
+		"${bin[$first]}/btrfs" inspect-internal dump-tree -t extent "$W/img" > "$W/tree"
+		note layout "$n" all "$(grep -c 'shared block backref' "$W/tree") shared block refs, $(grep -c 'shared data backref' "$W/tree") shared data refs, $(grep -c 'FULL_BACKREF' "$W/tree") FULL_BACKREF tree blocks"
+		rm -f "$W/tree"
 		for side in "${sides[@]}"; do
 			b=${bin[$side]}
 			t check "$side" "$n" "$b/btrfs" check --readonly "$W/img"
-			t check-skip-qgroup "$side" "$n" "$b/btrfs" check --readonly --skip-qgroup-accounting "$W/img"
+			check_skip_qgroup "$side" "$n"
 			rm -f "$W/qreport-$side"
 			T_OUT=$W/qreport-$side t qgroup-report "$side" "$n" "$b/btrfs" check --readonly --qgroup-report "$W/img"
 			touch "$W/qreport-$side"
