@@ -1,0 +1,252 @@
+name: libfuse CI
+
+# Copy of libfuse's pull-request CI (.github/workflows/pr-ci.yml build matrix
+# + doxygen, checkpatch.yml, codespell.yml, abicheck.yml, bsd.yaml and the
+# codechecker.yml analyses without the SARIF upload), run on demand for any
+# repo@ref. The matrix comes from test/ci/matrix.yml of the checked out ref.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: libfuse/libfuse
+      ref:
+        description: branch, tag or commit
+        default: master
+      upstream:
+        description: upstream <owner/repo>@<branch> for checkpatch / abicheck base
+        default: libfuse/libfuse@master
+      only:
+        description: only run build configs whose name contains this (empty = all)
+        default: ""
+      extras:
+        description: also run bsd + codechecker (true/false)
+        default: "true"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.matrix.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - run: pip install pyyaml
+      - run: git log -1 --format='checked out %H %s'
+      - id: matrix
+        env:
+          ONLY: ${{ inputs.only }}
+        run: |
+          test/ci/run-matrix.py --github-matrix > m.json
+          python3 -c 'import json,os,sys; m=json.load(open("m.json")); o=os.environ["ONLY"]; m["include"]=[j for j in m["include"] if o in j["config"]]; print("jobs="+json.dumps(m))' >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  build:
+    needs: matrix
+    runs-on: ${{ matrix.vm && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    name: "build (${{ matrix.config }})"
+    continue-on-error: ${{ matrix.vm }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.matrix.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - run: pip install pyyaml
+      - name: Install dependencies (Ubuntu)
+        if: ${{ !matrix.vm }}
+        run: ./scripts/install-ubuntu-dependencies.sh --full
+      - name: Install dependencies (Ubuntu, kernel VM)
+        if: matrix.vm
+        run: ./scripts/install-ubuntu-dependencies.sh --kernel-vm
+      - if: ${{ !matrix.vm }}
+        run: test/ci/prepare-runner.sh fuse-tests
+      - if: matrix.vm
+        run: test/ci/prepare-runner.sh --vm
+      - run: test/ci/run-matrix.py --config ${{ matrix.config }} --work-dir fuse-tests
+      - name: Print failed test logs
+        if: failure()
+        run: test/run-tests.py --print-logged-errors fuse-tests/run
+      - name: Print dmesg
+        if: failure() && !matrix.vm
+        run: sudo dmesg -T | tail -n 300
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.config }}
+          path: |
+            fuse-tests/run/
+            fuse-tests/build-*/meson-logs/
+            !fuse-tests/run/**/core.*
+            !fuse-tests/run/**/mnt
+            !fuse-tests/run/**/*.sock
+          if-no-files-found: ignore
+          retention-days: 14
+
+  doxygen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: ./scripts/install-ubuntu-dependencies.sh --full
+      - run: test/ci/doxygen.sh
+
+  checkpatch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y perl
+      - name: Run checkpatch.pl on every commit not in upstream
+        env:
+          UPSTREAM: ${{ inputs.upstream }}
+        run: |
+          git log -1 --format='checked out %H %s'
+          git fetch -q "https://github.com/${UPSTREAM%@*}.git" "${UPSTREAM#*@}"
+          base_commit=$(git merge-base FETCH_HEAD HEAD)
+          echo "Base commit: $base_commit"
+          git rev-list --reverse --no-merges $base_commit..HEAD | while read commit; do
+            subject=$(git log -1 --format=%s $commit)
+            echo "Checking commit: $commit - $subject"
+            if ! scripts/run-checkpatch.sh $commit; then
+              echo "checkpatch.pl found issues in commit $commit - $subject"
+              exit 1
+            fi
+          done
+
+  codespell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: codespell-project/actions-codespell@v2
+        with:
+          skip: checkpatch.pl
+
+  abicheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: current
+      - run: ./current/scripts/install-ubuntu-dependencies.sh --abicheck
+      - name: Checkout upstream base as previous
+        env:
+          UPSTREAM: ${{ inputs.upstream }}
+        run: git clone -q --depth 1 -b "${UPSTREAM#*@}" "https://github.com/${UPSTREAM%@*}.git" previous
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r current/requirements.txt
+      - run: current/scripts/abicheck.sh --current-dir current --previous-dir previous
+
+  bsd-release:
+    if: inputs.extras == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.image.outputs.release }}
+      dir: ${{ steps.image.outputs.dir }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - id: image
+        run: test/ci/bsd-vm-run.sh --print-cache >> "$GITHUB_OUTPUT"
+
+  bsd:
+    needs: bsd-release
+    runs-on: ubuntu-latest
+    name: "freebsd (${{ matrix.config }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - config: user
+          - config: root
+            root: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - name: Install qemu
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils genisoimage
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+              | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/cache@v4
+        with:
+          path: ${{ needs.bsd-release.outputs.dir }}
+          key: freebsd-vm-image-${{ needs.bsd-release.outputs.release }}
+      - run: test/ci/bsd-vm-run.sh --release ${{ needs.bsd-release.outputs.release }} ${{ matrix.root && '--root' || '' }} --logs-out fuse-tests
+      - name: Print failed test logs
+        if: failure()
+        run: test/run-tests.py --print-logged-errors fuse-tests/run
+
+  codechecker:
+    if: inputs.extras == 'true'
+    runs-on: ubuntu-latest
+    name: "codechecker (${{ matrix.tool }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: gcc
+            deps: --codechecker
+            env: CC=gcc CXX=g++
+          - tool: infer
+            deps: --codechecker --infer
+            env: ""
+          - tool: cppcheck
+            deps: --codechecker --cppcheck
+            env: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: ./scripts/install-ubuntu-dependencies.sh ${{ matrix.deps }}
+      - run: |
+          env ${{ matrix.env }} meson setup builddir -Dexamples=false
+          ninja -C builddir -t compdb > compile_commands.json
+      - run: ./scripts/codechecker.sh --${{ matrix.tool }} --codechecker --github-workflow --build-dir builddir
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codechecker-${{ matrix.tool }}-reports
+          path: builddir/codechecker-reports/**
+          if-no-files-found: ignore
