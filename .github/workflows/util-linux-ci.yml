@@ -88,6 +88,7 @@ jobs:
         run: |
           apt-get update -q
           apt-get install -y -q git ca-certificates
+          git config --global --add safe.directory "$PWD"
           git clone -q "https://github.com/${{ inputs.repo }}.git" .
           git checkout -q "${{ inputs.ref }}"
           git log -1 --format='%H %s'
