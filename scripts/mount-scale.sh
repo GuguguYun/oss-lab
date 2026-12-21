@@ -39,7 +39,7 @@ inner() {
 	mid="$base/m$(( (n + 1) / 2 ))"
 	total=$(wc -l < /proc/self/mountinfo)
 
-	printf '| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n' \
+	printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
 		"$label" "$total" \
 		"$(best "$bindir/findmnt")" \
 		"$(best "$bindir/findmnt" --mountpoint "$mid")" \
