@@ -1,0 +1,154 @@
+name: sysstat CI
+
+# The jobs of sysstat .github/workflows/ci.yml, run on demand for any
+# repo@ref (fork workflows are not enabled).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: sysstat/sysstat
+      ref:
+        description: branch, tag or commit
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "Minimal build"
+            pcp: false
+            pcp_repo: "none"
+            sensors: false
+          - name: "Build with sensors"
+            pcp: false
+            pcp_repo: "none"
+            sensors: true
+          - name: "Build with PCP"
+            pcp: true
+            pcp_repo: "distro"
+            sensors: true
+          - name: "Build with latest PCP"
+            pcp: true
+            pcp_repo: "upstream"
+            sensors: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+
+      - name: Show commit
+        run: git log -1 --format='%H %s'
+
+      - name: Install base dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext libxml2-utils
+
+      - name: Add upstream PCP repository
+        if: matrix.pcp_repo == 'upstream'
+        run: |
+          curl -s https://packagecloud.io/install/repositories/performancecopilot/pcp/script.deb.sh | sudo bash
+
+      - name: Install sensors library
+        if: matrix.sensors && !matrix.pcp
+        run: |
+          sudo apt-get install -y libsensors-dev
+
+      - name: Install PCP development libraries
+        if: matrix.pcp
+        run: |
+          sudo apt-get install -y pcp libpcp3-dev libpcp-import1-dev libsensors-dev
+
+      - name: Configure
+        run: ./do_test conf
+
+      - name: Build
+        run: ./do_test comp
+
+      - name: Test
+        run: ./do_test sim
+
+      - name: Extra tests
+        run: make extratest
+
+      - name: Rebuild with minimal config
+        run: |
+          make distclean
+          ./configure --disable-nls --disable-sensors --disable-pcp \
+            sa_lib_dir=. sar_dir=. conf_dir=. conf_file=sysstat.sysconfig \
+            sa_dir=tests --enable-debuginfo --disable-stripping
+          make TFLAGS="-DTEST -DPRE_TESTDIR=\"${PWD}\""
+
+      - name: Upload test outputs on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-outputs-${{ matrix.pcp_repo }}
+          path: |
+            tests/results.tmp
+            tests/LAST
+            tests/out*.tmp
+            tests/extra/out*.tmp
+
+  # sysstat .github/workflows/codeql.yml (cpp), with the results kept as an
+  # artifact and summarized instead of uploaded to code scanning.
+  codeql:
+    name: CodeQL (cpp)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Show commit
+        run: git log -1 --format='%H %s'
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: cpp
+          queries: security-and-quality
+      - name: Autobuild
+        uses: github/codeql-action/autobuild@v4
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:cpp"
+          upload: never
+          output: sarif-results
+      - name: Summarize alerts
+        run: |
+          f=$(ls sarif-results/*.sarif | head -1)
+          {
+            echo "### CodeQL alerts for ${{ inputs.repo }}@${{ inputs.ref }} ($(git rev-parse --short HEAD))"
+            echo
+            echo "| file | rule | count |"
+            echo "|---|---|---|"
+            jq -r '.runs[].results[] | [.locations[0].physicalLocation.artifactLocation.uri, .ruleId] | @tsv' "$f" \
+              | sort | uniq -c | sort -k2 | awk -F'\t' '{ split($1, a, " "); printf "| %s | %s | %s |\n", a[2], $2, a[1] }'
+            echo
+            echo "pidstat.c alerts with line numbers:"
+            echo
+            jq -r '.runs[].results[] | select(.locations[0].physicalLocation.artifactLocation.uri == "pidstat.c") | "- \(.locations[0].physicalLocation.region.startLine): \(.ruleId): \(.message.text)"' "$f"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: codeql-sarif
+          path: sarif-results
