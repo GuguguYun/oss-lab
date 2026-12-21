@@ -3,9 +3,15 @@ name: util-linux mount bulk
 on:
   workflow_dispatch:
     inputs:
+      repo:
+        description: util-linux repository to build
+        default: util-linux/util-linux
       ref:
         description: util-linux branch or tag
         default: master
+      system:
+        description: also run the system util-linux (yes/no)
+        default: "yes"
       counts:
         description: number of fstab entries / submounts per run
         default: "100 1000 2500 5000 10000"
@@ -23,7 +29,7 @@ jobs:
 
       - name: Build util-linux ${{ inputs.ref }}
         run: |
-          git clone -q --depth 1 --branch "${{ inputs.ref }}" https://github.com/util-linux/util-linux.git ul
+          git clone -q --depth 1 --branch "${{ inputs.ref }}" "https://github.com/${{ inputs.repo }}.git" ul
           git -C ul log -1 --format='%H %s'
           meson setup ul/build ul --buildtype=release -Dbuild-python=disabled > meson.log
           ninja -C ul/build findmnt mount umount > ninja.log
@@ -43,7 +49,7 @@ jobs:
             echo
             echo "| build | fstab entries | mount -a | mount -a (all mounted) | findmnt --verify | mounts before umount -R | umount -R |"
             echo "|---|---|---|---|---|---|---|"
-            sudo scripts/mount-bulk.sh system /usr/bin ${{ inputs.counts }}
+            if [ "${{ inputs.system }}" = yes ]; then sudo scripts/mount-bulk.sh system /usr/bin ${{ inputs.counts }}; fi
             sudo scripts/mount-bulk.sh ${{ inputs.ref }} "$PWD/ul/build" ${{ inputs.counts }}
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
