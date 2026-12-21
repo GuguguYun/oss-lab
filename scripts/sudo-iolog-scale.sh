@@ -20,22 +20,24 @@ san_count() {
 }
 
 # run NAME CMD...: time CMD with stdout to $WORK/log/NAME.out, stderr to .err.
-# Sets: secs, rss_mb, rc, errl, san, outl, outsha.
+# Sets: secs, rss_mb, cpu (user + sys), rc, errl, san, outl, outsha.
 run() {
 	local name=$1
 	shift
 	local tf="$WORK/log/$name.time"
 	rm -f "$tf"
-	timeout -k 10 "$LIMIT" /usr/bin/time -f '%e %M' -o "$tf" "$@" \
+	timeout -k 10 "$LIMIT" /usr/bin/time -f '%e %M %U %S' -o "$tf" "$@" \
 		> "$WORK/log/$name.out" 2> "$WORK/log/$name.err" < /dev/null
 	rc=$?
 	[ $rc = 124 ] && rc="timeout"
 	if [ -s "$tf" ]; then
-		read -r secs rss < <(tail -1 "$tf")
+		read -r secs rss usr sys < <(tail -1 "$tf")
 		rss_mb=$(awk -v k="$rss" 'BEGIN { printf "%.1f", k / 1024 }')
+		cpu=$(awk -v u="$usr" -v s="$sys" 'BEGIN { printf "%.2f", u + s }')
 	else
 		secs="-"
 		rss_mb="-"
+		cpu="-"
 	fi
 	# /usr/bin/time writes "Command terminated by signal N" into its file.
 	if grep -q 'terminated by signal' "$tf" 2>/dev/null; then
@@ -274,6 +276,11 @@ proc_kb() {
 	awk -v k="$2:" '$1 == k { print $2 }' "/proc/$1/status" 2>/dev/null
 }
 
+proc_cpu() {
+	# user + sys seconds of a running process
+	awk -v hz="$(getconf CLK_TCK)" '{ printf "%.2f", ($14 + $15) / hz }' "/proc/$1/stat" 2>/dev/null
+}
+
 stop_srv() {
 	# stop_srv PID NAME: SIGTERM, wait, keep stderr
 	kill -TERM "$1" 2>/dev/null
@@ -347,7 +354,7 @@ t_logsrvd_par() {
 			send "$test-$n-$bname" "$bdir" $port "$n"
 			sleep 1
 			srv_row "$test" "$n" "$bname" $srv_pid "$WORK/srv-$bname-$n/store" \
-				"$(grep -o '[0-9]* I/O logs* transmitted[^\n]*' "$WORK/log/$test-$n-$bname.out" | head -1)"
+				"sudo_sendlog CPU ${cpu}s, logsrvd CPU $(proc_cpu $srv_pid)s; $(grep -o '[0-9]* I/O logs* transmitted[^\n]*' "$WORK/log/$test-$n-$bname.out" | head -1)"
 			stop_srv $srv_pid
 			srv_tail "$bname-$n" "$bname"
 			rm -rf "$WORK/srv-$bname-$n/store"
