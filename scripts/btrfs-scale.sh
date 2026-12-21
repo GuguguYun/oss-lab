@@ -187,7 +187,7 @@ for n in $sizes; do
 			b=${bin[$side]}
 			"$b/btrfs" -q send -f "$W/stream0" "$W/mnt/snaps/snap000000"
 			t send-c "$side" "$n" "$b/btrfs" -q send -c "$W/mnt/snaps/snap000000" -f "$W/stream" "${snaps[@]}"
-			note stream-size "$n" "$side" "$(stat -c %s "$W/stream") bytes"
+			note stream "$n" "$side" "$(stat -c %s "$W/stream") bytes, sha256 $(sha256sum < "$W/stream" | cut -c1-16)"
 			newimg "$W/dimg"; "${bin[$first]}/mkfs.btrfs" -f "$W/dimg" > /dev/null
 			mount -o loop "$W/dimg" "$W/dst"
 			"$b/btrfs" -q receive -f "$W/stream0" "$W/dst"
