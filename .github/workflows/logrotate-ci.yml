@@ -300,15 +300,13 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      with:
-        repository: ${{ inputs.repo }}
-        ref: ${{ inputs.ref }}
-        fetch-depth: 0
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
 
-    - name: Show commit
-      run: |
-        git fetch -q --tags https://github.com/logrotate/logrotate.git || true
-        git log -1 --format='%H %s'
+      - name: Show commit
+        run: git log -1 --format='%H %s'
 
       - name: Spaces check
         run: git diff-tree --check $(git hash-object -t tree /dev/null) HEAD
