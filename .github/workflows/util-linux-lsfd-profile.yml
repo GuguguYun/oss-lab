@@ -1,0 +1,64 @@
+name: util-linux lsfd profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      build:
+        description: "lsfd to profile <owner/repo>@<ref>"
+        default: util-linux/util-linux@master
+      spec:
+        description: "<processes>x<fds per process> for timing, perf and strace -c"
+        default: "10x50000"
+      tspec:
+        description: "<processes>x<fds per process> for the per-call strace breakdown"
+        default: "2x5000"
+
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config gettext bison flex lsof strace time
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" \
+            || sudo apt-get install -y -q linux-tools-common linux-tools-azure || true
+          perf version || true
+          git clone -q --depth 1 https://github.com/brendangregg/FlameGraph.git FlameGraph
+
+      - name: Build lsfd with frame pointers
+        run: |
+          spec="${{ inputs.build }}"
+          git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" ul
+          git -C ul log -1 --format='%H %s'
+          meson setup ul/build ul --buildtype=debugoptimized -Dbuild-python=disabled \
+            -Dc_args=-fno-omit-frame-pointer > meson.log
+          ninja -C ul/build lsfd > ninja.log
+          ul/build/lsfd --version
+
+      - name: Environment
+        run: |
+          uname -a
+          nproc
+          lsof -v 2>&1 | head -3 || true
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+
+      - name: Profile
+        run: |
+          {
+            echo "lsfd: ${{ inputs.build }} ($(git -C ul rev-parse --short HEAD)), meson debugoptimized + frame pointers"
+            echo
+            sudo scripts/lsfd-profile.sh "$PWD/ul/build/lsfd" "$PWD/out" ${{ inputs.spec }} ${{ inputs.tspec }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          sudo rm -f out/*.data
+          sudo chmod -R a+r out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: profile
+          path: |
+            results.md
+            out/
