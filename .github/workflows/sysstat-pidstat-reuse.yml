@@ -1,0 +1,68 @@
+name: sysstat pidstat TID reuse A/B (ASan)
+
+# A thread of process A exits and a new process gets the thread's old TID as
+# its PID between two samples of "pidstat -t -p ALL". Both builds use
+# AddressSanitizer.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: sysstat/sysstat@master
+      runs:
+        description: runs per build
+        default: "3"
+
+jobs:
+  reuse:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build baseline and candidate with ASan
+        run: |
+          for side in base head; do
+            if [ $side = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+            git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" $side
+            git -C $side log -1 --format="$side: %H %s"
+            (cd $side && CFLAGS="-O1 -g -fsanitize=address -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address" \
+              ./configure --disable-nls --disable-sensors --disable-pcp > ../$side-configure.log && make pidstat > ../$side-make.log)
+          done
+          gcc -O2 -pthread -o scripts/sysstat/reuse scripts/sysstat/reuse.c
+
+      - name: Reproduce
+        run: |
+          {
+            echo "### pidstat -t -p ALL 3 1 while a thread's TID is reused as a process PID"
+            echo
+            echo "base: ${{ inputs.base }} ($(git -C base rev-parse --short HEAD)), head: ${{ inputs.head }} ($(git -C head rev-parse --short HEAD))"
+            echo
+            echo "| build | run | process, thread | reuse | exit | ASan | output lines with the reused number |"
+            echo "|---|---|---|---|---|---|---|"
+            scripts/sysstat/pidstat-reuse.sh base $PWD/base/pidstat ${{ inputs.runs }}
+            scripts/sysstat/pidstat-reuse.sh head $PWD/head/pidstat ${{ inputs.runs }}
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo
+            echo '<details><summary>details</summary>'
+            echo
+            echo '```'
+            cat details.txt
+            echo '```'
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results
+          path: |
+            results.md
+            details.txt
+            *-configure.log
+            *-make.log
