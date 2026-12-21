@@ -101,7 +101,9 @@ echo "| stage | lowmem s | original s |"
 echo "|---|---|---|"
 stages lowmem > "$out/lowmem.stages"
 stages original > "$out/original.stages"
-awk -F '\t' 'NR == FNR { o[$1] = $2; next } { printf "| %s | %s | %s |\n", $1, $2, ($1 in o) ? o[$1] : "-"; delete o[$1] }
+# rows keyed by "[x/8]": the two modes word some stage lines differently
+awk -F '\t' '{ k = substr($1, 1, 5) } NR == FNR { o[k] = $2; next }
+	{ printf "| %s | %s | %s |\n", $1, $2, (k in o) ? o[k] : "-"; delete o[k] }
 	END { for (k in o) printf "| %s | - | %s |\n", k, o[k] }' "$out/original.stages" "$out/lowmem.stages"
 echo
 for name in lowmem original; do
@@ -118,7 +120,7 @@ for name in lowmem original; do
 done
 
 P() { "$PERF" report -i "$out/perf.data" --stdio "$@" 2> /dev/null; }
-P --no-children --sort sym -g none --percent-limit 0.5 > "$out/report-self.txt"
+P --no-children --sort dso,sym -g none --percent-limit 0.5 > "$out/report-self.txt"
 P --children --sort sym -g none --percent-limit 1 > "$out/report-children.txt"
 P --no-children --sort sym -g folded,0.5,callee --max-stack 16 --percent-limit 1 > "$out/report-callers.txt"
 P --no-children --percent-limit 1 > "$out/report-no-children-graph.txt"

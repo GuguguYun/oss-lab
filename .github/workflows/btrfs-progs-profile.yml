@@ -87,8 +87,13 @@ jobs:
               bash scripts/btrfs-profile.sh "$CASE" "$N" "$PWD/bp" "$PWD/out"
           } | tee results.md
           cat results.md >> "$GITHUB_STEP_SUMMARY"
-          cp bp/btrfs out/
-          sudo chmod -R a+rX out
+
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp bp/btrfs bp/mkfs.btrfs out/ || true
+          sudo chown -R "$(id -u):$(id -g)" out
 
       - uses: actions/upload-artifact@v4
         if: always()
