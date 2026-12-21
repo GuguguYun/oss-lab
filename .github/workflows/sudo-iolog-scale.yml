@@ -1,0 +1,235 @@
+name: sudo I/O log tools at scale A/B
+
+# sudoreplay -l over many sessions and search expressions, sudoreplay replay
+# of long sessions, sudo_logsrvd fed by sudo_sendlog (many clients, rounds,
+# journal / relay / TLS, long sessions). Base and head are built with default
+# flags and with --enable-sanitizer; Ubuntu's own tools are timed too.
+# The check job runs upstream's make check on a sanitizer build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline <owner/repo>@<ref>"
+        default: sudo-project/sudo@main
+      head:
+        description: "candidate <owner/repo>@<ref>"
+        default: sudo-project/sudo@main
+      plan:
+        description: "<test>:<sizes>;... (tests of scripts/sudo-iolog-scale.sh)"
+        default: "list-seq:1000 10000 50000 100000;list-flat:10000 100000;list-userdate:10000 100000;list-legacy:10000 100000;list-json:1000;list-expr:100 1000 10000 30000;expr-nest:1000 10000 50000 80000;deep:100 500 1000 1500 1900 2000 2030;replay-mb:16 64 256 512;replay-records:100000 1000000 10000000;replay-winsize:4 16 64;logsrvd-par:100 1000 5000 10000;logsrvd-tls:100 1000 5000;logsrvd-rounds:4 20;logsrvd-journal:100 1000 5000;logsrvd-relay:100 1000 5000;logsrvd-long:64 256 512;logsrvd-winsize:4 16"
+      asan:
+        description: also run the sanitizer builds of base and head
+        type: boolean
+        default: true
+      ubuntu:
+        description: also run the tools that ship with the runner (Ubuntu 24.04)
+        type: boolean
+        default: true
+      check:
+        description: run make check of base on sanitizer builds (gcc and clang)
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+        kind: [plain, asan]
+    name: build ${{ matrix.side }}-${{ matrix.kind }}
+    steps:
+      - name: Build
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libssl-dev zlib1g-dev libpam0g-dev
+          if [ ${{ matrix.side }} = base ]; then spec="${{ inputs.base }}"; else spec="${{ inputs.head }}"; fi
+          git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" src
+          git -C src log -1 --format="${{ matrix.side }}: %H %s"
+          git -C src rev-parse HEAD > commit.txt
+          opts="--disable-shared --enable-openssl --disable-nls"
+          if [ ${{ matrix.kind }} = asan ]; then
+            opts="$opts --enable-sanitizer"
+            export CFLAGS="-O1 -g -fno-omit-frame-pointer"
+          fi
+          (cd src && ./configure $opts > ../configure.log 2>&1) || { tail -50 configure.log; exit 1; }
+          make -C src -j"$(nproc)" > make.log 2>&1 || { tail -80 make.log; exit 1; }
+          name=${{ matrix.side }}
+          [ ${{ matrix.kind }} = asan ] && name=$name-asan
+          mkdir -p out/$name
+          cp src/plugins/sudoers/sudoreplay src/logsrvd/sudo_logsrvd src/logsrvd/sudo_sendlog out/$name/
+          cp commit.txt out/$name/
+          file out/$name/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.side }}-${{ matrix.kind }}
+          path: out
+
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          PLAN: ${{ inputs.plan }}
+        run: |
+          IFS=';' read -ra items <<< "$PLAN"
+          printf '%s\n' "${items[@]}" |
+            jq -Rnc '[inputs | select(length > 0) | split(":") | {test: .[0], sizes: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: [prep, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: bin
+          merge-multiple: true
+
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q time
+          chmod +x bin/*/*
+          ls -l bin/*
+          mkdir -p bin/ubuntu
+          for t in sudoreplay sudo_logsrvd sudo_sendlog; do
+            p=$(PATH=$PATH:/usr/sbin:/sbin command -v $t || true)
+            echo "ubuntu $t: ${p:-missing}"
+            [ -n "$p" ] && ln -s "$p" bin/ubuntu/$t
+          done
+          dpkg -l sudo | tail -1
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+          uname -a; nproc; free -m; df -h .
+
+      - name: Benchmark
+        env:
+          TEST: ${{ matrix.test }}
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          builds="base=$PWD/bin/base head=$PWD/bin/head"
+          if [ "${{ inputs.ubuntu }}" = true ]; then
+            case $TEST in
+              logsrvd-*) [ -e bin/ubuntu/sudo_logsrvd ] && [ -e bin/ubuntu/sudo_sendlog ] && builds="$builds ubuntu=$PWD/bin/ubuntu" ;;
+              *) [ -e bin/ubuntu/sudoreplay ] && builds="$builds ubuntu=$PWD/bin/ubuntu" ;;
+            esac
+          fi
+          [ "${{ inputs.asan }}" = true ] && builds="$builds base-asan=$PWD/bin/base-asan head-asan=$PWD/bin/head-asan"
+          mkdir work
+          {
+            echo "### $TEST"
+            echo
+            echo "base: ${{ inputs.base }} ($(cut -c1-9 bin/base/commit.txt)), head: ${{ inputs.head }} ($(cut -c1-9 bin/head/commit.txt)), ubuntu: $(dpkg-query -W -f '${Version}' sudo)"
+            echo
+            echo "| test | n | build | seconds | max RSS (MB) | exit | stderr lines | sanitizer reports | output lines / sha | notes |"
+            echo "|---|---|---|---|---|---|---|---|---|---|"
+            sudo env BUILDS="$builds" WORK="$PWD/work" GEN="$PWD/scripts/sudo-iolog-gen.py" \
+              PATH="$PATH" bash scripts/sudo-iolog-scale.sh "$TEST" $SIZES
+          } | tee results.md
+          cat results.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stderr samples
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" work || true
+          mkdir -p samples
+          [ -d work/log ] || exit 0
+          for f in work/log/*.err; do
+            [ -s "$f" ] || continue
+            { echo "== $f ($(wc -l < "$f") lines)"; head -40 "$f"; } >> samples/stderr.txt
+          done
+          if [ -f samples/stderr.txt ]; then
+            head -c 2000000 samples/stderr.txt > samples/stderr-head.txt
+            {
+              echo
+              echo "<details><summary>stderr samples</summary>"
+              echo
+              echo '```'
+              head -c 40000 samples/stderr.txt
+              echo '```'
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.test }}
+          path: |
+            results.md
+            samples/stderr-head.txt
+
+  check:
+    if: ${{ inputs.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    name: make check (sanitizer, ${{ matrix.cc }})
+    steps:
+      - name: Build and check
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libssl-dev zlib1g-dev libpam0g-dev
+          spec="${{ inputs.base }}"
+          git clone -q --depth 1 --branch "${spec#*@}" "https://github.com/${spec%@*}.git" src
+          git -C src log -1 --format="base: %H %s"
+          sym=$(ls /usr/bin/llvm-symbolizer* 2>/dev/null | head -1)
+          if [ -n "$sym" ]; then sudo ln -sf "$sym" /usr/local/bin/llvm-symbolizer; fi
+          cd src
+          CFLAGS="-O1 -g -fno-omit-frame-pointer" ./configure --enable-sanitizer --enable-openssl > ../configure.log 2>&1 ||
+            { tail -50 ../configure.log; exit 1; }
+          make -j"$(nproc)" > ../make.log 2>&1 || { tail -80 ../make.log; exit 1; }
+          set +e
+          UBSAN_OPTIONS=print_stacktrace=1 make -k check > ../check.log 2>&1
+          echo "make check exit $?" | tee ../check-exit.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### make check, --enable-sanitizer, ${{ matrix.cc }} ($(git -C src rev-parse --short HEAD))"
+            echo
+            cat check-exit.txt 2>/dev/null
+            echo
+            echo "sanitizer reports: $(grep -cE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:' check.log)"
+            echo
+            echo '```'
+            grep -nE 'ERROR: (AddressSanitizer|LeakSanitizer)|runtime error:|FAIL|failed|Error [0-9]|\*\*\*' check.log | head -200
+            echo '```'
+            echo
+            echo "<details><summary>test result lines</summary>"
+            echo
+            echo '```'
+            grep -nE '[0-9]+ (tests?|out of)|passed|errors?' check.log | head -300
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-${{ matrix.cc }}
+          path: |
+            check.log
+            make.log
+            configure.log
