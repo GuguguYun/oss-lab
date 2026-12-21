@@ -1,0 +1,78 @@
+# Copy of kdave/btrfs-progs .github/workflows/pull-request.yml (the CI upstream runs
+# on pull requests), checking out any <repo>@<ref>, plus the gcc/clang build and
+# test-api of devel.yml's "Quick tests".
+name: btrfs-progs CI (copy of upstream pull-request.yml)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo to test
+        default: kdave/btrfs-progs
+      ref:
+        description: branch, tag or commit
+        default: devel
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='tested: %H %s'
+      - run: uname -a
+      - run: sudo modprobe btrfs
+      - run: sudo apt-get update -qqq
+      - run: sudo apt-get install -y pkg-config gcc liblzo2-dev libzstd-dev libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev python3-sphinx libaio-dev liburing-dev attr jq
+      - name: Configure
+        run: ./autogen.sh && ./configure --disable-documentation --enable-experimental
+      - name: Make
+        run: make -j $(nproc) V=1
+      - name: Make static
+        run: make -j $(nproc) V=1 EXTRA_CFLAGS='-march=x86-64' static
+      - name: Make box.static
+        run: make -j $(nproc) V=1 EXTRA_CFLAGS='-march=x86-64' btrfs.box.static
+      - name: Tests cli
+        run: sudo make TEST_LOG=dump test-cli
+      - name: Tests mkfs
+        run: sudo make TEST_LOG=dump test-mkfs
+      - name: Tests check
+        run: sudo make TEST_LOG=dump test-check
+      - name: Tests check (lowmem)
+        run: sudo make TEST_LOG=dump test-check-lowmem
+      - name: Tests misc
+        run: sudo make TEST_LOG=dump test-misc
+      - name: Tests fuzz
+        run: sudo make TEST_LOG=dump test-fuzz
+      - name: Tests convert
+        run: sudo make TEST_LOG=dump test-convert
+      - name: Save logs on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: "tests/*-results.txt"
+          if-no-files-found: ignore
+
+  quick:
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [ gcc, clang ]
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: sudo modprobe btrfs
+      - run: sudo apt-get update -qqq
+      - run: sudo apt-get install -y pkg-config gcc clang liblzo2-dev libzstd-dev libblkid-dev uuid-dev zlib1g-dev libext2fs-dev e2fsprogs libudev-dev libaio-dev liburing-dev attr jq
+      - name: Configure
+        run: ./autogen.sh && CC=${{ matrix.compiler }} ./configure --disable-documentation --enable-experimental
+      - name: Make
+        run: make -j $(nproc) V=1
+      - name: Test internal APIs
+        run: make test-api
