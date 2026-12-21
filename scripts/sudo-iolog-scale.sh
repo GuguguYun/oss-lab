@@ -78,7 +78,7 @@ list_exprs() {
 
 list_run() {
 	# list_run TEST N ROOT [exprs-filter]
-	local t=$1 n=$2 root=$3 filter=${4:-.}
+	local t=$1 n=$2 root=$3 filter=${4:-[^|]+}
 	list_exprs | grep -E "^($filter)\|" | while IFS='|' read -r ename expr; do
 		read -ra words <<< "$expr"
 		while read -r bname bdir; do
@@ -165,16 +165,23 @@ replay_one() {
 	# replay_one TEST SIZE DIR [sudoreplay options]: replay DIR on each build.
 	local t=$1 n=$2 dir=$3
 	shift 3
-	local want
-	want=$(cat "$dir/ttyout" | sha256sum | cut -c1-8)
+	local want tsz
+	want=$(sha256sum < "$dir/ttyout" | cut -c1-8)
+	tsz=$(stat -c %s "$dir/ttyout")
 	while read -r bname bdir; do
 		run "$t-$n-$bname" "$bdir/sudoreplay" "$@" "$dir"
-		# Output = one header line, then ttyout as is.
-		local got
-		got=$(tail -c +"$(($(head -1 "$WORK/log/$t-$n-$bname.out" | wc -c) + 1))" \
-			"$WORK/log/$t-$n-$bname.out" | sha256sum | cut -c1-8)
-		local ok=same
-		[ "$got" = "$want" ] || ok="DIFFERS (ttyout $want, replay $got)"
+		# Output = "Replaying sudo session: CMD ARGS" (flushed, no newline),
+		# ttyout as is, then the buffered "\r\n" at exit.
+		local f="$WORK/log/$t-$n-$bname.out" got ok=same osz hsz
+		osz=$(stat -c %s "$f")
+		hsz=$((osz - tsz - 2))
+		if [ $hsz -lt 24 ] || [ "$(head -c 24 "$f")" != "Replaying sudo session: " ] ||
+			[ "$(tail -c 2 "$f" | od -An -tx1 | tr -d ' ')" != 0d0a ]; then
+			ok="DIFFERS (output $osz bytes, ttyout $tsz)"
+		else
+			got=$(tail -c +$((hsz + 1)) "$f" | head -c "$tsz" | sha256sum | cut -c1-8)
+			[ "$got" = "$want" ] || ok="DIFFERS (ttyout $want, replay $got)"
+		fi
 		row "$t" "$n" "$bname" "body vs ttyout: $ok"
 		rm -f "$WORK/log/$t-$n-$bname.out"
 	done < <(each_build)
@@ -227,7 +234,9 @@ start_srv() {
 	shift 3
 	local d="$WORK/srv-$name"
 	rm -rf "$d"
-	mkdir -p "$d/store" "$d/relay"
+	# With a relay configured, logsrvd exits at startup unless
+	# relay_dir/outgoing exists (logsrvd_queue_scan).
+	mkdir -p "$d/store" "$d/relay/incoming" "$d/relay/outgoing"
 	{
 		echo "[server]"
 		echo "listen_address = 127.0.0.1:$port${TLS:+(tls)}"
