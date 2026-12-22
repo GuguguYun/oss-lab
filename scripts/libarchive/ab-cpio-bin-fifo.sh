@@ -12,7 +12,7 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 for F in bin pwb; do
 	"$BT" -cf "$W/a.$F" --format=$F . 2>"$W/err.$F"; rc=$?
 	msgs=$(sed 's/^bsdtar: //' "$W/err.$F" | tr '\n' ';' | cut -c1-160)
-	n_gnu=$(cpio -it <"$W/a.$F" 2>/dev/null | grep -c '^f')
+	n_gnu=$(cpio -it <"$W/a.$F" 2>/dev/null | grep -c 'f[0-9]')
 	gnu_err=$(cpio -it <"$W/a.$F" 2>&1 >/dev/null | tail -1 | cut -c1-80)
 	n_bt=$("$BT" -tf "$W/a.$F" 2>/dev/null | grep -c 'f[0-9]')
 	mkdir "$W/x.$F"; (cd "$W/x.$F" && cpio -idm --quiet <"$W/a.$F" 2>/dev/null)
