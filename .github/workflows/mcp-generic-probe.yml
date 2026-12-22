@@ -22,6 +22,9 @@ on:
         default: ""
       pv:
         default: 2025-11-25
+      drain:
+        description: "1: attribute everything received within each probe's window to that probe"
+        default: "1"
 
 permissions:
   contents: read
@@ -56,6 +59,7 @@ jobs:
         env:
           PV: ${{ inputs.pv }}
           GENERIC: "1"
+          DRAIN: ${{ inputs.drain }}
         run: |
           echo "### stdio: ${{ inputs.stdio_cmd }}" >> "$GITHUB_STEP_SUMMARY"
           node ../lab/scripts/mcp-ts/probe.mjs stdio ${{ inputs.stdio_cmd }} | tee -a "$GITHUB_STEP_SUMMARY"

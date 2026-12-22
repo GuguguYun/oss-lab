@@ -62,6 +62,12 @@ async function runStdio() {
     const probe = async (name, msg, expect, pred, ms = 1500) => {
         if (GENERIC && SPECIFIC.test(name)) return null;
         s.send(msg);
+        if (process.env.DRAIN) {
+            // Everything that arrives within the window belongs to this probe.
+            const all = await s.drain(ms);
+            say(name, typeof msg === 'string' ? msg : JSON.stringify(msg), all.length ? all.map(m => JSON.stringify(m)).join(' + ') : '(no response)', expect);
+            return all.find(m => pred?.(m)) ?? null;
+        }
         const got = await s.collect(ms, pred);
         say(name, typeof msg === 'string' ? msg : JSON.stringify(msg), got === null ? '(no response)' : JSON.stringify(got), expect);
         return got;
