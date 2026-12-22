@@ -1,0 +1,68 @@
+name: mcp typescript-sdk probe
+
+# Builds <repo>@<ref> of the MCP TypeScript SDK and probes a small McpServer
+# with raw JSON-RPC over stdio (serveStdio) and HTTP (createMcpHandler) to
+# compare its answers with what the spec asks for. See scripts/mcp-ts/.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: modelcontextprotocol/typescript-sdk
+      ref:
+        default: main
+      pv:
+        description: protocol version for the legacy handshake
+        default: 2025-11-25
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: sdk
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          run_install: false
+          package_json_file: sdk/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build
+        working-directory: sdk
+        run: |
+          echo "sdk: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pnpm install --frozen-lockfile > /dev/null
+          pnpm run build:all > /dev/null
+          cp ../lab/scripts/mcp-ts/probe-server.ts examples/tools/
+      - name: Probe stdio
+        working-directory: sdk/examples/tools
+        env:
+          PV: ${{ inputs.pv }}
+        run: |
+          echo "### stdio (protocol $PV)" >> "$GITHUB_STEP_SUMMARY"
+          node ../../../lab/scripts/mcp-ts/probe.mjs stdio ./node_modules/.bin/tsx probe-server.ts stdio | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Probe HTTP
+        working-directory: sdk/examples/tools
+        env:
+          PV: ${{ inputs.pv }}
+        run: |
+          ./node_modules/.bin/tsx probe-server.ts http 18900 > /tmp/http.log 2>&1 &
+          for i in $(seq 60); do grep -q listening /tmp/http.log && break; sleep 1; done
+          echo "### HTTP (protocol $PV)" >> "$GITHUB_STEP_SUMMARY"
+          node ../../../lab/scripts/mcp-ts/probe.mjs http http://127.0.0.1:18900/mcp | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; tail -20 /tmp/http.log >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
