@@ -103,7 +103,11 @@ jobs:
           run 2026-07-28 http://127.0.0.1:3001/stateless --suite all --spec-version 2026-07-28
           run pending-2025-11-25 http://127.0.0.1:3001/ --suite pending --spec-version 2025-11-25 || true
           run pending-2026-07-28 http://127.0.0.1:3001/stateless --suite pending --spec-version 2026-07-28 || true
-          run extensions http://127.0.0.1:3001/stateless --suite extensions --spec-version 2026-07-28 || true
+          # Server extension scenarios are not part of any suite; run each one,
+          # as upstream's ServerConformanceTests does, against the stateless endpoint.
+          for s in $(sed -n '/^Server scenarios/,/^Client scenarios/p' scenarios.txt | grep '\[extension\]' | sed -E 's/^ *- ([^ ]+).*/\1/'); do
+            run "ext-$s" http://127.0.0.1:3001/stateless --scenario "$s" --spec-version 2026-07-28 || true
+          done
           exit $rc
 
       - name: Stop conformance server
