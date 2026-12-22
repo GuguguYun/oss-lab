@@ -104,7 +104,12 @@ jobs:
           for c in $(git rev-list --reverse --no-merges "$base"..HEAD); do
             echo "== $(git log -1 --format='%h %s' "$c")" | tee -a "$GITHUB_STEP_SUMMARY"
             p=$(git format-patch -1 "$c")
-            if ! docker run --rm -v "$PWD:/w" -w /w --entrypoint checkpatch.pl "$IMAGE" --no-tree "$p" > cp.out 2>&1; then
+            # the container runs as root and the checkout belongs to the
+            # runner user, so git (used for the commit id checks) needs
+            # safe.directory, as upstream's checkpatch-action sets it
+            if ! docker run --rm -v "$PWD:/w" -w /w \
+                -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/w \
+                --entrypoint checkpatch.pl "$IMAGE" --no-tree "$p" > cp.out 2>&1; then
               rc=1
             fi
             cat cp.out
