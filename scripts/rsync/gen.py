@@ -165,6 +165,20 @@ def mutate(d, seed):
             os.chmod(p, st.st_mode ^ 0o011)
 
 
+def fix_times(d):
+    """Give every directory and symlink a fixed mtime, bottom-up, so two runs
+    of the generator produce byte- and time-identical trees."""
+    i = 0
+    for dp, dn, fn in os.walk(d, topdown=False):
+        for n in sorted(fn + dn):
+            p = os.path.join(dp, n)
+            if os.path.islink(p):
+                i += 1
+                os.utime(p, ns=((T0 + 5000 + i) * 10 ** 9,) * 2, follow_symlinks=False)
+        i += 1
+        os.utime(dp, ns=((T0 + 9000 + i) * 10 ** 9,) * 2)
+
+
 kind = sys.argv[1]
 if kind == 'tree':
     tree(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
@@ -180,3 +194,5 @@ elif kind == 'mutate':
     mutate(sys.argv[2], int(sys.argv[3]))
 else:
     sys.exit('unknown kind ' + kind)
+if kind in ('tree', 'hlinks', 'names', 'sparse', 'mutate'):
+    fix_times(sys.argv[2])

@@ -28,7 +28,19 @@ vs() { # vs TAG DIR [opts]: manifest of DIR and its diff against the source
 	diff "$W/.srcman" "$OD/$1.man" >"$OD/$1-vs-src.out"
 }
 
-mksrc() { # rich tree: odd names, hard links, symlinks, sparse, devices, xattrs, ACLs, owners, times
+cached() { # cached KIND ARGS...: generate $W/src once per scenario, later labels copy it
+	local c=/tmp/lx-src-cache/$sc
+	if [ -d "$c" ]; then cp -a "$c" "$W/src"; return; fi
+	$GEN "$1" "$W/src" "${@:2}"
+	mkdir -p /tmp/lx-src-cache; cp -a "$W/src" "$c"
+}
+mksrc() { # cached: the first label generates, later labels copy (same times, owners, xattrs)
+	local c=/tmp/lx-src-cache/$sc
+	if [ -d "$c" ]; then cp -a "$c" "$W/src"; return; fi
+	mksrc_gen
+	mkdir -p /tmp/lx-src-cache; cp -a "$W/src" "$c"
+}
+mksrc_gen() { # rich tree: odd names, hard links, symlinks, sparse, devices, xattrs, ACLs, owners, times
 	$GEN tree "$W/src" 400 1
 	$GEN hlinks "$W/src/hl" 40 2
 	$GEN sparse "$W/src/sp"
@@ -53,7 +65,7 @@ sc_formats() {
 	done
 }
 sc_filters() {
-	$GEN tree "$W/src" 300 3
+	cached tree 300 3
 	for z in gzip bzip2 xz lzma zstd lz4 lzip lzop compress grzip lrzip uuencode b64encode; do
 		x "c-$z" "$BT" -c --format=pax "--$z" -f "a.$z" -C src .
 		x "cat-$z" sh -c "'$BCAT' a.$z | sha256sum"
@@ -77,7 +89,7 @@ sc_gnu() { # archives made by GNU tar / cpio / zip / 7z / xorriso, read by this 
 		rm -rf "x_$g"
 	done
 	for h in newc crc odc bin ustar tar hpodc hpbin; do
-		( cd src && find . -depth -print0 | cpio --null -o -H $h >"../c-$h.cpio" 2>/dev/null )
+		( cd src && find . -depth -print0 | cpio --null -o -H $h >"../c-$h.cpio" 2>"$OD/mk-cpio-$h.err" )
 		mkdir -p "xc_$h"; ( cd "xc_$h" && timeout "$T" "$BC" -idmu --numeric-uid-gid <"../c-$h.cpio" >"$OD/xc-$h.out" 2>"$OD/xc-$h.err"; echo $? >"$OD/xc-$h.rc" )
 		vs "xc-$h" "xc_$h"
 		x "tc-$h" "$BC" -itv -I "c-$h.cpio"
@@ -112,7 +124,7 @@ sc_interop() { # archives made by this build, read by GNU tools
 	x c-xar "$BT" -c --format=xar -f b.xar -C src .
 }
 sc_ops() {
-	$GEN tree "$W/src" 300 4
+	cached tree 300 4
 	cd "$W" || return
 	x c "$BT" -cf base.tar -C src .
 	cp base.tar app.tar; echo extra >extra.txt
@@ -152,14 +164,33 @@ sc_big() { # >8 GiB sparse member, long names, big ids in every tar/cpio format
 	done
 }
 
-SCEN=${*:-formats filters gnu interop ops big}
+sc_cpiolimits() { # header fields that do not fit each cpio format: refused, warned or silently clamped?
+	mkdir -p "$W/src"
+	cd "$W/src" || return
+	for v in 0 262143 262144 2097152 65536 4294967294; do echo "$v" >"uid$v"; chown "$v" "uid$v"; echo "$v" >"gid$v"; chgrp "$v" "gid$v"; done
+	echo n >"mt-neg1"; touch -d @-1 mt-neg1; echo n >mt-1901; touch -d '1901-12-14 00:00:00' mt-1901
+	echo n >mt-2106; touch -d @4294967296 mt-2106; echo n >mt-2242; touch -d @8589934592 mt-2242; echo n >mt-ok; touch -d @1700000000 mt-ok
+	mknod dev-big c 4095 1048575; mknod dev-small c 1 3
+	cd "$W" || return
+	for F in odc newc bin pwb ustar pax gnutar v7tar; do
+		x "c-$F" "$BT" -cvf "a.$F" --format=$F -C src .
+		x "t-$F" "$BT" -tvf "a.$F" --numeric-owner
+		mkdir -p "x_$F"; x "x-$F" "$BT" -xpf "a.$F" --numeric-owner -C "x_$F"; vs "x-$F" "x_$F"; rm -rf "${W:?}/x_$F"
+	done
+	for h in odc newc crc bin; do
+		( cd src && ls | cpio -o -H $h >"../g.$h" 2>"$OD/gnu-cpio-$h.err"; echo $? >"$OD/gnu-cpio-$h.rc" )
+		x "tg-$h" "$BT" -tvf "g.$h" --numeric-owner
+	done
+}
+
+SCEN=${*:-formats filters gnu interop ops big cpiolimits}
 for sc in $SCEN; do
 	OD=$OUT/$sc; mkdir -p "$OD"
 	rm -rf "${W:?}"/*
 	export ASAN_OPTIONS="log_path=$OD/asan:detect_leaks=0:abort_on_error=0:halt_on_error=0"
 	export UBSAN_OPTIONS="log_path=$OD/ubsan:print_stacktrace=1:halt_on_error=0"
 	start=$(date +%s.%N)
-	( "sc_$sc" ) >"$OD/script.log" 2>&1
+	( cd "$W" && "sc_$sc" ) >"$OD/script.log" 2>&1
 	end=$(date +%s.%N)
 	unset ASAN_OPTIONS UBSAN_OPTIONS
 	echo "$sc $(echo "$end - $start" | bc)" >>"$OUT/times.txt"
