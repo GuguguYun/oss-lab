@@ -1,0 +1,101 @@
+name: rsync explore
+
+# Builds <repo>@<ref> twice (ASan+UBSan with recovery, and plain) and a
+# reference release, then runs scripts/rsync/explore.sh as root with each
+# binary on the same runner and diffs exit codes, stdout and the resulting
+# trees. Sanitizer logs are collected per scenario. Optionally also runs the
+# upstream testsuite as root with the ASan build (upstream CI runs ASan only
+# as non-root).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: RsyncProject/rsync
+      ref:
+        default: master
+      refbase:
+        description: reference release built plain
+        default: v3.4.4
+      scenarios:
+        description: space separated, empty for all
+        default: ""
+      testsuite:
+        description: also run the testsuite as root with ASan
+        type: boolean
+        default: true
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: RsyncProject/rsync
+          ref: ${{ inputs.refbase }}
+          path: ref
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang acl libacl1-dev attr libattr1-dev liblz4-dev libzstd-dev libxxhash-dev libidn2-dev libssl-dev openssl bc > /dev/null
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "ref: ${{ inputs.refbase }} $(git -C ref log -1 --format='%H')"
+            echo "runner: ${{ inputs.runner }}, kernel $(uname -r)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          cp -a cur cur-asan
+          (cd cur-asan && CC=clang CFLAGS="-fsanitize=address,undefined -fsanitize-recover=address,undefined -fno-omit-frame-pointer -g -O1" LDFLAGS="-fsanitize=address,undefined" ./configure --with-rrsync --disable-md2man > /dev/null && make -j"$(nproc)" check-progs > /dev/null)
+          (cd cur && ./configure --with-rrsync --disable-md2man > /dev/null && make -j"$(nproc)" check-progs > /dev/null)
+          (cd ref && ./configure --disable-md2man > /dev/null && make -j"$(nproc)" rsync > /dev/null)
+          for d in cur-asan cur ref; do echo "$d: $($d/rsync --version | head -1)"; done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scenarios
+        run: |
+          chmod +x lab/scripts/rsync/*.sh lab/scripts/rsync/*.py
+          export LSH=$PWD/cur/support/lsh.sh
+          for l in cur-asan cur ref; do
+            sudo -E env LSH="$LSH" lab/scripts/rsync/explore.sh "$l" "$PWD/$l/rsync" "$PWD/res/$l" ${{ inputs.scenarios }}
+          done
+          sudo chown -R "$(id -u)" res
+          for l in cur-asan cur ref; do echo "### times $l"; cat res/$l/times.txt; done
+          python3 lab/scripts/rsync/compare.py res cur ref | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 lab/scripts/rsync/compare.py res cur-asan cur > /dev/null; cp res/diffs.txt res/diffs-asan-vs-cur.txt
+          python3 lab/scripts/rsync/compare.py res cur ref > /dev/null
+      - name: Testsuite as root with ASan
+        if: ${{ inputs.testsuite }}
+        run: |
+          cd cur-asan
+          export ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
+          sudo -E python3 -S testsuite/tools/check.py "$PWD" "$PWD/rsync" pipe,root,self-peer,linux,asan,no-userns "$PWD/../res/ts-root" -j8 > ../res/ts-root.log 2>&1; echo "rc=$?" >> ../res/ts-root.log
+          tail -40 ../res/ts-root.log | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" res 2>/dev/null || true
+          tar czf rsync-explore.tgz res 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rsync-explore
+          path: rsync-explore.tgz
