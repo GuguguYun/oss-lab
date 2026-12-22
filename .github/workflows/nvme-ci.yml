@@ -33,8 +33,53 @@ defaults:
     shell: bash
 
 jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.m.outputs.jobs }}
+    steps:
+      - id: m
+        env:
+          ONLY: ${{ inputs.only }}
+        shell: python3 {0}
+        run: |
+          import json, os
+          out = [
+              {'name': 'debian-gcc-debug-valgrind', 'image': 'debian', 'cmd': 'scripts/build.sh -b debug -c gcc -x'},
+              {'name': 'debian-gcc-release-valgrind', 'image': 'debian', 'cmd': 'scripts/build.sh -b release -c gcc -x'},
+              {'name': 'debian-clang-debug-valgrind', 'image': 'debian', 'cmd': 'scripts/build.sh -b debug -c clang -x'},
+              {'name': 'debian-clang-release-valgrind', 'image': 'debian', 'cmd': 'scripts/build.sh -b release -c clang -x'},
+              {'name': 'fedora-gcc-debug-valgrind', 'image': 'fedora', 'cmd': 'scripts/build.sh -b debug -c gcc -x'},
+              {'name': 'fedora-gcc-release-valgrind', 'image': 'fedora', 'cmd': 'scripts/build.sh -b release -c gcc -x'},
+              {'name': 'fedora-clang-debug-valgrind', 'image': 'fedora', 'cmd': 'scripts/build.sh -b debug -c clang -x'},
+              {'name': 'fedora-clang-release-valgrind', 'image': 'fedora', 'cmd': 'scripts/build.sh -b release -c clang -x'},
+              {'name': 'tumbleweed-gcc-debug-valgrind', 'image': 'tumbleweed', 'cmd': 'scripts/build.sh -b debug -c gcc -x'},
+              {'name': 'tumbleweed-gcc-release-valgrind-hardened', 'image': 'tumbleweed', 'hardened': True, 'cmd': 'scripts/build.sh -b release -c gcc -x'},
+              {'name': 'tumbleweed-clang-debug-valgrind', 'image': 'tumbleweed', 'cmd': 'scripts/build.sh -b debug -c clang -x'},
+              {'name': 'tumbleweed-clang-release-valgrind', 'image': 'tumbleweed', 'cmd': 'scripts/build.sh -b release -c clang -x'},
+              {'name': 'fedora-no-valgrind', 'image': 'fedora', 'cmd': 'scripts/build.sh -b release -c gcc'},
+              {'name': 'libnvme', 'image': 'debian', 'cmd': 'scripts/build.sh -b release -c gcc -x libnvme'},
+              {'name': 'fallback-shared-libraries', 'image': 'debian', 'cmd': 'scripts/build.sh -b release -c gcc fallback'},
+              {'name': 'muon-minimal-static', 'image': 'debian', 'cmd': 'scripts/build.sh -m muon'},
+              {'name': 'make-static', 'image': 'debian', 'cmd': 'make static'},
+              {'name': 'musl-debian', 'image': 'debian', 'cmd': 'CC=musl-gcc scripts/build.sh musl'},
+              {'name': 'musl-minimal-static', 'image': 'debian', 'cmd': 'scripts/build.sh minimal_static'},
+              {'name': 'nofabrics', 'image': 'debian', 'cmd': 'scripts/build.sh nofabrics'},
+              {'name': 'musl-alpine', 'image': 'alpine', 'cmd': 'scripts/build.sh musl'},
+              {'name': 'distro', 'image': 'debian', 'cmd': 'scripts/build.sh distro'},
+              {'name': 'liburing', 'image': 'debian', 'cmd': 'scripts/build.sh liburing'},
+              {'name': 'privsep-fedora-user', 'image': 'fedora', 'user': True, 'cmd': 'scripts/build.sh -b debug -c gcc privsep'},
+              {'name': 'asan-ubsan-fedora-clang-user', 'image': 'fedora', 'user': True, 'cmd': 'scripts/build.sh -b debug -c clang -s'},
+          ]
+          only = os.environ['ONLY']
+          out = [d for d in out if only in d['name']] or [{'name': 'none', 'image': 'debian', 'cmd': 'true'}]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('jobs=' + json.dumps({'include': out}) + '\n')
+          print(json.dumps(out, indent=1))
+
   build:
     name: "build (${{ matrix.name }})"
+    needs: matrix
     runs-on: ubuntu-latest
     timeout-minutes: 60
     defaults:
@@ -42,49 +87,19 @@ jobs:
         shell: sh
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: debian-gcc-debug-valgrind, image: debian, cmd: "scripts/build.sh -b debug -c gcc -x" }
-          - { name: debian-gcc-release-valgrind, image: debian, cmd: "scripts/build.sh -b release -c gcc -x" }
-          - { name: debian-clang-debug-valgrind, image: debian, cmd: "scripts/build.sh -b debug -c clang -x" }
-          - { name: debian-clang-release-valgrind, image: debian, cmd: "scripts/build.sh -b release -c clang -x" }
-          - { name: fedora-gcc-debug-valgrind, image: fedora, cmd: "scripts/build.sh -b debug -c gcc -x" }
-          - { name: fedora-gcc-release-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c gcc -x" }
-          - { name: fedora-clang-debug-valgrind, image: fedora, cmd: "scripts/build.sh -b debug -c clang -x" }
-          - { name: fedora-clang-release-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c clang -x" }
-          - { name: tumbleweed-gcc-debug-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b debug -c gcc -x" }
-          - { name: tumbleweed-gcc-release-valgrind-hardened, image: tumbleweed, hardened: true, cmd: "scripts/build.sh -b release -c gcc -x" }
-          - { name: tumbleweed-clang-debug-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b debug -c clang -x" }
-          - { name: tumbleweed-clang-release-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b release -c clang -x" }
-          - { name: fedora-no-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c gcc" }
-          - { name: libnvme, image: debian, cmd: "scripts/build.sh -b release -c gcc -x libnvme" }
-          - { name: fallback-shared-libraries, image: debian, cmd: "scripts/build.sh -b release -c gcc fallback" }
-          - { name: muon-minimal-static, image: debian, cmd: "scripts/build.sh -m muon" }
-          - { name: make-static, image: debian, cmd: "make static" }
-          - { name: musl-debian, image: debian, cmd: "CC=musl-gcc scripts/build.sh musl" }
-          - { name: musl-minimal-static, image: debian, cmd: "scripts/build.sh minimal_static" }
-          - { name: nofabrics, image: debian, cmd: "scripts/build.sh nofabrics" }
-          - { name: musl-alpine, image: alpine, cmd: "scripts/build.sh musl" }
-          - { name: distro, image: debian, cmd: "scripts/build.sh distro" }
-          - { name: liburing, image: debian, cmd: "scripts/build.sh liburing" }
-          - { name: privsep-fedora-user, image: fedora, user: true, cmd: "scripts/build.sh -b debug -c gcc privsep" }
-          - { name: asan-ubsan-fedora-clang-user, image: fedora, user: true, cmd: "scripts/build.sh -b debug -c clang -s" }
+      matrix: ${{ fromJSON(needs.matrix.outputs.jobs) }}
     container:
       image: ghcr.io/linux-nvme/${{ matrix.image }}:latest
     steps:
       - uses: actions/checkout@v4
-        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
         with:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           fetch-depth: 0
       - name: Mark repo as safe for git
-        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
         run: git config --global --add safe.directory '*'
-      - if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
-        run: git log -1 --format='checked out %H %s'
+      - run: git log -1 --format='checked out %H %s'
       - name: build and test
-        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
         run: |
           set -e
           if [ "${{ matrix.hardened }}" = "true" ]; then
