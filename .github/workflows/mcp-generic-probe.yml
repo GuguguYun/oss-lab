@@ -1,0 +1,73 @@
+name: mcp generic probe
+
+# Raw JSON-RPC spec probe (scripts/mcp-ts/probe.mjs, GENERIC=1: only probes
+# that need no particular tool) against any MCP server: <setup> runs in the
+# checkout of <repo>@<ref>, <stdio_cmd> starts a stdio server, <http_cmd>
+# (optional) starts an HTTP server reachable at <http_url>.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        required: true
+      ref:
+        default: main
+      setup:
+        required: true
+      stdio_cmd:
+        required: true
+      http_cmd:
+        default: ""
+      http_url:
+        default: ""
+      pv:
+        default: 2025-11-25
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: sdk
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Setup
+        working-directory: sdk
+        run: |
+          echo "sdk: ${{ inputs.repo }} $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          ${{ inputs.setup }}
+      - name: Probe stdio
+        working-directory: sdk
+        env:
+          PV: ${{ inputs.pv }}
+          GENERIC: "1"
+        run: |
+          echo "### stdio: ${{ inputs.stdio_cmd }}" >> "$GITHUB_STEP_SUMMARY"
+          node ../lab/scripts/mcp-ts/probe.mjs stdio ${{ inputs.stdio_cmd }} | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Probe HTTP
+        if: ${{ inputs.http_cmd != '' }}
+        working-directory: sdk
+        env:
+          PV: ${{ inputs.pv }}
+          GENERIC: "1"
+        run: |
+          ${{ inputs.http_cmd }} > /tmp/http.log 2>&1 &
+          sleep 5
+          echo "### HTTP: ${{ inputs.http_url }}" >> "$GITHUB_STEP_SUMMARY"
+          node ../lab/scripts/mcp-ts/probe.mjs http ${{ inputs.http_url }} | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; tail -20 /tmp/http.log >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

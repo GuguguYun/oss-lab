@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 
 const [, , mode, ...rest] = process.argv;
 const PV = process.env.PV ?? '2025-11-25';
+const GENERIC = !!process.env.GENERIC; // server is not probe-server.ts: skip probes that use its tools
 const rows = [];
 const say = (name, sent, got, expect) => rows.push(`| ${name} | \`${trim(sent)}\` | \`${trim(got)}\` | ${expect} |`);
 const trim = s => String(s).replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 260);
@@ -57,7 +58,9 @@ async function stdioSession() {
 async function runStdio() {
     const s = await stdioSession();
     const req = (id, method, params) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
+    const SPECIFIC = /^(tools\/call (bad args|missing args|throws|output violates|noargs)|resources\/read unknown|resources\/subscribe|prompts\/get (missing|arg not)|completion ok|arguments null|progressToken object)/;
     const probe = async (name, msg, expect, pred, ms = 1500) => {
+        if (GENERIC && SPECIFIC.test(name)) return null;
         s.send(msg);
         const got = await s.collect(ms, pred);
         say(name, typeof msg === 'string' ? msg : JSON.stringify(msg), got === null ? '(no response)' : JSON.stringify(got), expect);
@@ -115,6 +118,15 @@ async function runStdio() {
     s.send({ jsonrpc: '2.0', id: 'srv-x', result: {} });
     s.send({ jsonrpc: '2.0', id: 999999, error: { code: -1, message: 'x' } });
     await probe('alive after stray responses', req(43, 'ping'), 'result {}', s.byId(43));
+    if (GENERIC) {
+        await probe('alive at end', req(60, 'ping'), 'result {}', s.byId(60));
+        s.child.stdin.end();
+        await new Promise(r => setTimeout(r, 1500));
+        say('stdin closed', '(close stdin)', s.exited ?? 'still running', 'server exits');
+        if (!s.exited) s.child.kill();
+        say('stderr', '', s.stderr.slice(-400), '');
+        return;
+    }
     // cancellation: no response for the cancelled request
     s.send(req(50, 'tools/call', { name: 'slow', arguments: { ms: 1500, steps: 5 }, _meta: { progressToken: 'p50' } }));
     await new Promise(r => setTimeout(r, 400));
