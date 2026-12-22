@@ -19,6 +19,9 @@ on:
         default: "0 2000 10000 30000"
       era:
         default: legacy
+      snap_kind:
+        description: "stdio kind to heap-snapshot on the client at 2000 and 12000 requests (empty: skip)"
+        default: ""
 
 permissions:
   contents: read
@@ -53,7 +56,7 @@ jobs:
           echo "sdk: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
           pnpm install --frozen-lockfile > /dev/null
           pnpm run build:all > /dev/null
-          cp ../lab/scripts/mcp-ts/probe-server.ts ../lab/scripts/mcp-ts/leak.ts examples/tools/
+          cp ../lab/scripts/mcp-ts/probe-server.ts ../lab/scripts/mcp-ts/leak.ts ../lab/scripts/mcp-ts/heapsum.mjs examples/tools/
       - name: stdio
         working-directory: sdk/examples/tools
         env:
@@ -70,3 +73,13 @@ jobs:
             NODE_OPTIONS=--expose-gc timeout 900 ./node_modules/.bin/tsx leak.ts http $k ${{ inputs.checkpoints }} | tee -a "$GITHUB_STEP_SUMMARY" || echo "| $k | failed rc=$? |" >> "$GITHUB_STEP_SUMMARY"
             echo >> "$GITHUB_STEP_SUMMARY"
           done
+      - name: snapshot diff
+        if: ${{ inputs.snap_kind != '' }}
+        working-directory: sdk/examples/tools
+        env:
+          ERA: ${{ inputs.era }}
+        run: |
+          a=$(SNAPSHOT=1 NODE_OPTIONS=--expose-gc ./node_modules/.bin/tsx leak.ts stdio ${{ inputs.snap_kind }} 2000 2>&1 >/dev/null | sed -n 's/^client snapshot //p')
+          b=$(SNAPSHOT=1 NODE_OPTIONS=--expose-gc ./node_modules/.bin/tsx leak.ts stdio ${{ inputs.snap_kind }} 12000 2>&1 >/dev/null | sed -n 's/^client snapshot //p')
+          echo "### client heap growth, ${{ inputs.snap_kind }}: 2000 -> 12000 requests" >> "$GITHUB_STEP_SUMMARY"
+          node --max-old-space-size=6000 heapsum.mjs "$a" "$b" | tee -a "$GITHUB_STEP_SUMMARY"
