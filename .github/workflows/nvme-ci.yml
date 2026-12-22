@@ -1,0 +1,239 @@
+name: nvme-cli CI
+
+# Copy of nvme-cli's pull-request CI, run on demand for any repo@ref:
+# build.yml (distro x compiler x buildtype matrix under valgrind, no-valgrind,
+# libnvme, cross, muon, make static, musl, minimal static, no-fabrics, alpine,
+# distro, liburing), build-privsep.yml (Linux), checks.yml (accessors,
+# completions, coccicheck, guide, libnvme ABI), checkpatch.yml and the
+# ASan/UBSan job of nightly-analyzers.yml. Not copied: Windows, FreeBSD, docs,
+# coverity and the self-hosted blktests nightly.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: linux-nvme/nvme-cli
+      ref:
+        description: branch, tag or commit
+        default: master
+      upstream:
+        description: upstream <owner/repo>@<branch> for the checkpatch base
+        default: linux-nvme/nvme-cli@master
+      only:
+        description: only run build jobs whose name contains this (empty = all)
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: "build (${{ matrix.name }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: sh
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: debian-gcc-debug-valgrind, image: debian, cmd: "scripts/build.sh -b debug -c gcc -x" }
+          - { name: debian-gcc-release-valgrind, image: debian, cmd: "scripts/build.sh -b release -c gcc -x" }
+          - { name: debian-clang-debug-valgrind, image: debian, cmd: "scripts/build.sh -b debug -c clang -x" }
+          - { name: debian-clang-release-valgrind, image: debian, cmd: "scripts/build.sh -b release -c clang -x" }
+          - { name: fedora-gcc-debug-valgrind, image: fedora, cmd: "scripts/build.sh -b debug -c gcc -x" }
+          - { name: fedora-gcc-release-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c gcc -x" }
+          - { name: fedora-clang-debug-valgrind, image: fedora, cmd: "scripts/build.sh -b debug -c clang -x" }
+          - { name: fedora-clang-release-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c clang -x" }
+          - { name: tumbleweed-gcc-debug-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b debug -c gcc -x" }
+          - { name: tumbleweed-gcc-release-valgrind-hardened, image: tumbleweed, hardened: true, cmd: "scripts/build.sh -b release -c gcc -x" }
+          - { name: tumbleweed-clang-debug-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b debug -c clang -x" }
+          - { name: tumbleweed-clang-release-valgrind, image: tumbleweed, cmd: "scripts/build.sh -b release -c clang -x" }
+          - { name: fedora-no-valgrind, image: fedora, cmd: "scripts/build.sh -b release -c gcc" }
+          - { name: libnvme, image: debian, cmd: "scripts/build.sh -b release -c gcc -x libnvme" }
+          - { name: fallback-shared-libraries, image: debian, cmd: "scripts/build.sh -b release -c gcc fallback" }
+          - { name: muon-minimal-static, image: debian, cmd: "scripts/build.sh -m muon" }
+          - { name: make-static, image: debian, cmd: "make static" }
+          - { name: musl-debian, image: debian, cmd: "CC=musl-gcc scripts/build.sh musl" }
+          - { name: musl-minimal-static, image: debian, cmd: "scripts/build.sh minimal_static" }
+          - { name: nofabrics, image: debian, cmd: "scripts/build.sh nofabrics" }
+          - { name: musl-alpine, image: alpine, cmd: "scripts/build.sh musl" }
+          - { name: distro, image: debian, cmd: "scripts/build.sh distro" }
+          - { name: liburing, image: debian, cmd: "scripts/build.sh liburing" }
+          - { name: privsep-fedora-user, image: fedora, user: true, cmd: "scripts/build.sh -b debug -c gcc privsep" }
+          - { name: asan-ubsan-fedora-clang-user, image: fedora, user: true, cmd: "scripts/build.sh -b debug -c clang -s" }
+    container:
+      image: ghcr.io/linux-nvme/${{ matrix.image }}:latest
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Mark repo as safe for git
+        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
+        run: git config --global --add safe.directory '*'
+      - if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
+        run: git log -1 --format='checked out %H %s'
+      - name: build and test
+        if: ${{ inputs.only == '' || contains(matrix.name, inputs.only) }}
+        run: |
+          set -e
+          if [ "${{ matrix.hardened }}" = "true" ]; then
+            export CFLAGS="-O2 -Wall -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 \
+              -fstack-protector-strong -funwind-tables -fasynchronous-unwind-tables \
+              -fstack-clash-protection -Werror=return-type -flto=auto -g"
+            export CXXFLAGS="$CFLAGS"
+            export LDFLAGS="-flto=auto"
+          fi
+          if [ "${{ matrix.user }}" = "true" ]; then
+            useradd -m ci
+            chown -R ci "$GITHUB_WORKSPACE"
+            runuser -u ci -- sh -c "${{ matrix.cmd }}"
+          else
+            sh -c "${{ matrix.cmd }}"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-${{ matrix.name }}
+          path: .build-ci/meson-logs/*.txt
+
+  cross:
+    name: "cross (${{ matrix.arch }})"
+    if: ${{ inputs.only == '' || contains('cross', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [armhf, s390x, ppc64le, i386]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - uses: docker/setup-qemu-action@v3
+      - name: compile and run unit tests
+        run: |
+          docker run --rm \
+            --platform linux/amd64 \
+            --security-opt seccomp=unconfined \
+            -v "${{ github.workspace }}:/build" \
+            -w /build \
+            ghcr.io/linux-nvme/ubuntu-cross-${{ matrix.arch }}:latest \
+            sh -c "git config --global --add safe.directory /build && scripts/build.sh -b release -c gcc -t ${{ matrix.arch }} cross"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: logs-cross-${{ matrix.arch }}
+          path: .build-ci/meson-logs/*.txt
+
+  checks:
+    name: "checks (${{ matrix.name }})"
+    if: ${{ inputs.only == '' || contains('checks', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [accessors, completions, coccicheck, libnvme-abi]
+    container:
+      image: ghcr.io/linux-nvme/debian:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Mark repo as safe for git
+        run: git config --global --add safe.directory '*'
+      - run: git log -1 --format='checked out %H %s'
+      - name: accessors
+        if: matrix.name == 'accessors'
+        run: |
+          meson setup .build-ci -Dcheck-accessors=true
+          meson compile -C .build-ci update-accessors
+      - name: completions
+        if: matrix.name == 'completions'
+        run: |
+          meson setup .build-ci
+          meson compile -C .build-ci check-completions
+      - name: coccicheck
+        if: matrix.name == 'coccicheck'
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends coccinelle
+          scripts/coccicheck.sh
+      - name: libnvme ABI
+        if: matrix.name == 'libnvme-abi'
+        run: |
+          set -e
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends abigail-tools
+          git fetch -q --tags https://github.com/linux-nvme/nvme-cli.git
+          baseline=""
+          for tag in $(git tag --list 'v*' | grep -E '^v([3-9][0-9]*)\.[0-9]+(\.[0-9]+)?$' | sort -rV); do
+            if git merge-base --is-ancestor "${tag}" HEAD 2>/dev/null; then
+              baseline="${tag}"; break
+            fi
+          done
+          if [ -z "${baseline}" ]; then echo "no >=3.0 tag reachable, skip"; exit 0; fi
+          echo "baseline ${baseline}"
+          git worktree add /tmp/abi-baseline "${baseline}"
+          ( cd /tmp/abi-baseline && scripts/build.sh -c gcc libnvme )
+          scripts/build.sh -c gcc libnvme_abi
+          old_so=$(find /tmp/abi-baseline/.build-ci -name 'libnvme3.so.*' -type f ! -path '*.p/*' | sort -V | tail -1)
+          new_so=$(find .build-ci -name 'libnvme3.so.*' -type f ! -path '*.p/*' | sort -V | tail -1)
+          set +e
+          abidiff "${old_so}" "${new_so}" | tee abidiff.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ $((status & 3)) -ne 0 ]; then echo "abidiff failed ($status)"; exit 1; fi
+          if [ $((status & 8)) -ne 0 ]; then echo "incompatible ABI change"; exit 1; fi
+
+  guide:
+    if: ${{ inputs.only == '' || contains('checks', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q -r Documentation/guide/requirements.txt
+          /tmp/venv/bin/sphinx-build -W --keep-going -b html Documentation/guide /tmp/guide
+
+  checkpatch:
+    if: ${{ inputs.only == '' || contains('checks', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: run checkpatch on the commits after upstream
+        env:
+          UPSTREAM: ${{ inputs.upstream }}
+        run: |
+          git log -1 --format='checked out %H %s'
+          git fetch -q "https://github.com/${UPSTREAM%@*}.git" "${UPSTREAM#*@}"
+          base=$(git merge-base FETCH_HEAD HEAD)
+          echo "base $base"; git log --oneline "$base..HEAD"
+          if [ "$(git rev-list --count "$base..HEAD")" = 0 ]; then echo "no commits to check"; exit 0; fi
+          curl -sSf https://raw.githubusercontent.com/torvalds/linux/master/scripts/checkpatch.pl -o checkpatch.pl
+          perl checkpatch.pl --git "$base..HEAD" 2>&1 | perl scripts/checkpatch-filter.pl

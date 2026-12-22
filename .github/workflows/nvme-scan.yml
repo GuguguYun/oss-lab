@@ -1,0 +1,99 @@
+name: nvme-cli scan
+
+# Builds nvme-cli (ASan+UBSan) from repo@ref and runs it against kernel nvmet
+# targets (nvme-loop and nvme-tcp on 127.0.0.1) next to the distro nvme:
+# many subsystems with multipath, many namespaces, discovery / connect-all,
+# enumeration while controllers come and go, and boundary values for the
+# options of every command. The outputs are uploaded encrypted; the job
+# prints only counts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: linux-nvme/nvme-cli
+      ref:
+        description: branch, tag or commit
+        default: master
+      scenarios:
+        description: comma separated subset of topology,bigns,fabrics,churn,args0..args3 (empty = all)
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scan:
+    name: "scan (${{ matrix.sc }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sc: [topology, bigns, fabrics, churn, args0, args1, args2, args3]
+    steps:
+      - name: selected?
+        id: sel
+        env:
+          SCS: ${{ inputs.scenarios }}
+        run: |
+          if [ -z "$SCS" ] || [[ ",$SCS," == *",${{ matrix.sc }},"* ]]; then echo run=1 >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.sel.outputs.run
+        with:
+          path: lab
+      - uses: actions/checkout@v4
+        if: steps.sel.outputs.run
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+      - name: deps
+        if: steps.sel.outputs.run
+        run: |
+          git -C src log -1 --format='checked out %H %s'
+          uname -a
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq meson ninja-build pkg-config \
+            libjson-c-dev libkeyutils-dev libssl-dev bc libnvme1 >/dev/null
+          sudo modprobe nvmet || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+          mkdir -p /tmp/distro && cd /tmp/distro && apt-get download -q nvme-cli && dpkg-deb -x nvme-cli_*.deb root
+          /tmp/distro/root/usr/sbin/nvme version
+      - name: build (ASan+UBSan)
+        if: steps.sel.outputs.run
+        run: |
+          cd src
+          meson setup b --buildtype=debug -Db_sanitize=address,undefined \
+            --prefix=/usr --sysconfdir=/etc -Ddocs=false -Dpython=disabled \
+            -Dtests=false -Dexamples=false > /tmp/setup.log 2>&1 || { tail -50 /tmp/setup.log; exit 1; }
+          ninja -C b > /tmp/build.log 2>&1 || { tail -50 /tmp/build.log; exit 1; }
+          ./b/nvme version
+      - name: run
+        if: steps.sel.outputs.run
+        run: |
+          sc=${{ matrix.sc }}
+          extra=()
+          if [[ $sc == args* ]]; then extra=(SHARD=${sc#args} SHARDS=4); sc=args; fi
+          sudo env "${extra[@]}" bash lab/scripts/nvme-scan.sh "$sc" \
+            "$PWD/src/b/nvme" /tmp/distro/root/usr/sbin/nvme /tmp/nvme-out | tee /tmp/summary.txt
+          sudo cat /tmp/nvme-out/env.txt || true
+          echo "### ${{ matrix.sc }} @ $(git -C src rev-parse --short=12 HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          tail -1 /tmp/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: encrypt outputs
+        if: always() && steps.sel.outputs.run
+        run: |
+          sudo tar -C /tmp -czf /tmp/out.tgz nvme-out
+          sudo chown "$USER" /tmp/out.tgz
+          openssl smime -encrypt -binary -aes256 -in /tmp/out.tgz -out /tmp/out.p7 -outform DER lab/scripts/nvme-scan-cert.pem
+          ls -l /tmp/out.p7
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.sel.outputs.run
+        with:
+          name: out-${{ matrix.sc }}
+          path: /tmp/out.p7
+          retention-days: 14
