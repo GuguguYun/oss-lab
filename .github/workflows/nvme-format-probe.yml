@@ -1,0 +1,67 @@
+name: nvme-cli format probe
+
+# Adds printf format attributes to the variadic print helpers of nvme-cli
+# that lack them, builds with gcc and clang (no --werror) and lists the
+# -Wformat warnings: calls whose arguments do not match the format string.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: linux-nvme/nvme-cli
+      ref:
+        description: branch, tag or commit
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    container:
+      image: ghcr.io/linux-nvme/debian:latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git config --global --add safe.directory '*' && git log -1 --format='checked out %H %s'
+      - name: add the attributes
+        shell: python3 {0}
+        run: |
+          import re
+          todo = {
+              "src/nvme-print.h": [("nvme_show_err", 2, 3), ("nvme_show_message", 2, 3),
+                                   ("nvme_show_verbose_message", 1, 2), ("nvme_show_perror", 1, 2),
+                                   ("nvme_show_error_status", 2, 3), ("nvme_show_key_value", 2, 3),
+                                   ("nvme_show_verbose_key_value", 2, 3)],
+              "src/nvme-print-stdout.h": [("stdout_bits_add_str", 4, 5), ("stdout_kv_add", 3, 4),
+                                          ("stdout_bits_add", 4, 5)],
+              "plugins/sandisk/sandisk-utils.h": [("sndk_UtilsSnprintf", 3, 4)],
+              "plugins/wdc/wdc-utils.h": [("wdc_UtilsSnprintf", 3, 4)],
+          }
+          for path, funcs in todo.items():
+              s = open(path).read()
+              for name, f, a in funcs:
+                  m = re.search(r"\b" + name + r"\([^;]*\.\.\.\)\s*;", s)
+                  assert m, (path, name)
+                  s = s[:m.end() - 1] + " __attribute__((format(printf, %d, %d)));" % (f, a) + s[m.end():]
+              open(path, "w").write(s)
+          print("patched")
+      - run: git diff --stat
+      - name: build
+        run: |
+          CC=${{ matrix.cc }} meson setup b -Dbuildtype=debug > setup.log 2>&1 || { tail -40 setup.log; exit 1; }
+          ninja -C b -k 0 > build.log 2>&1 || true
+          grep -E 'warning:.*(format|Wformat)' build.log | sort -u > warnings.txt || true
+          echo "### ${{ matrix.cc }}: $(wc -l < warnings.txt) format warnings" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' warnings.txt >> "$GITHUB_STEP_SUMMARY"
+          cat warnings.txt
+          grep -cE 'error:' build.log || true
