@@ -1,0 +1,134 @@
+name: github-mcp-server CI
+
+# The checks github/github-mcp-server runs on a pull request, run on demand for
+# any repo@ref (fork workflows are not triggered):
+#   go.yml            -> build (ubuntu, windows, macos): build UI, go mod tidy -diff, script/test, go build
+#   lint.yml          -> lint (golangci-lint, version pinned upstream)
+#   docs-check.yml    -> docs-check
+#   license-check.yml -> license-check (regenerate and diff only; nothing is pushed)
+# Steps are copied as they are upstream; only the checkout takes repo/ref and
+# each job records the tested commit in the job summary. The UI is built with
+# the checked-out repo's own .github/actions/build-ui (npm install/test/build).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: github/github-mcp-server
+      ref:
+        description: branch, tag or commit
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Force git to use LF
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        shell: bash
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\` (${{ matrix.os }})" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: "go.mod"
+      - name: Tidy dependencies
+        run: go mod tidy -diff
+      - name: Run unit tests
+        shell: bash
+        run: script/test
+      - name: Build
+        run: go build -v ./cmd/github-mcp-server
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: 'go.mod'
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          # sync with script/lint upstream
+          version: v2.14.0
+
+  docs-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: 'go.mod'
+      - name: Build docs generator
+        run: go build -o github-mcp-server ./cmd/github-mcp-server
+      - name: Generate documentation
+        run: ./github-mcp-server generate-docs
+      - name: Check for documentation changes
+        run: |
+          if ! git diff --exit-code README.md; then
+            echo "Documentation is out of date"
+            git diff README.md
+            exit 1
+          fi
+          echo "Documentation is up to date"
+
+  license-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+      - name: Build UI
+        uses: ./.github/actions/build-ui
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: "go.mod"
+      - name: Check license files
+        env:
+          CI: "true"
+        run: |
+          export GOROOT=$(go env GOROOT)
+          export PATH=${GOROOT}/bin:$PATH
+          script/licenses-check
