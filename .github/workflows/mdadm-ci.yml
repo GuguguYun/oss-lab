@@ -1,0 +1,273 @@
+name: mdadm CI
+
+# A copy of mdadm's .github/workflows run on demand for any repo@ref:
+#   review.yml      gcc 9..14 x (DEBUG, DEBIAN, USE_PTHREADS, NO_LIBUDEV, plain)
+#                   builds with -Werror, hardening-check mdadm / mdmon, and
+#                   checkpatch (with .github/tools/.checkpatch.conf) on every
+#                   commit of <ref> that is not in <base_repo>@<base_ref>
+#   mdadm-test.yml  make install-bin, then ./test --skip-broken --first-free-loop
+#                   --disable-integrity --disable-multipath --disable-linear
+#                   --keep-going --skip-bigcase under a 30 minute timeout (the
+#                   pull_request settings)
+#   codeql.yml      CodeQL c-cpp security-and-quality (results counted, not uploaded)
+# Extra: the same ./test run with mdadm and mdmon built with ASan + UBSan.
+# (tests.yml runs on Intel's self-hosted runners and is disabled upstream.)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: md-raid-utilities/mdadm
+      ref:
+        description: branch, tag or commit
+        default: main
+      base_repo:
+        description: checkpatch checks the commits of ref that are not in base_repo@base_ref
+        default: md-raid-utilities/mdadm
+      base_ref:
+        default: main
+      tests:
+        description: "optional --tests= list for the ./test jobs (empty: all)"
+        default: ""
+      extras:
+        description: "also run CodeQL and the sanitizer ./test job"
+        default: "true"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  make:
+    name: gcc-${{ matrix.gcc-version }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        gcc-version: [9, 10, 11, 12, 13, 14]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Show commit
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Add ubuntu repository and install dependencies
+        run: .github/tools/install_ubuntu_packages.sh ${{ matrix.gcc-version }}
+      - run: gcc-${{ matrix.gcc-version }} --version
+      - name: Make with DEBUG flag
+        run: V=1 make -j$(nproc) -B CC=gcc-${{ matrix.gcc-version }} CXFLAGS=-DEBUG && make clean
+      - name: Make with DEBIAN flag
+        run: V=1 make -j$(nproc) -B CC=gcc-${{ matrix.gcc-version }} CXFLAGS=-DEBIAN && make clean
+      - name: Make with USE_PTHREADS flag
+        run: V=1 make -j$(nproc) -B CC=gcc-${{ matrix.gcc-version }} CXFLAGS=-USE_PTHREADS && make clean
+      - name: Make with DNO_LIBUDEV flag
+        run: V=1 make -j$(nproc) -B CC=gcc-${{ matrix.gcc-version }} CXFLAGS=-DNO_LIBUDEV && make clean
+      - name: Make
+        run: V=1 make -j$(nproc) CC=gcc-${{ matrix.gcc-version }}
+      - name: hardening-check mdadm
+        run: hardening-check mdadm
+      - name: hardening-check mdmon
+        run: hardening-check mdmon
+
+  checkpatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Fetch checkpatch.pl
+        run: |
+          mkdir -p /tmp/cp
+          for f in checkpatch.pl spelling.txt const_structs.checkpatch; do
+            curl -fsSL -o /tmp/cp/$f https://raw.githubusercontent.com/torvalds/linux/master/scripts/$f
+          done
+          chmod +x /tmp/cp/checkpatch.pl
+      - name: checkpatch every new commit
+        env:
+          BASE_REPO: ${{ inputs.base_repo }}
+          BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          mv .github/tools/.checkpatch.conf .
+          git fetch -q "https://github.com/$BASE_REPO" "$BASE_REF"
+          base=$(git merge-base FETCH_HEAD HEAD)
+          echo "base $base, head $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          rc=0
+          for c in $(git rev-list --reverse --no-merges "$base"..HEAD); do
+            echo "== $(git log -1 --format='%h %s' "$c")" | tee -a "$GITHUB_STEP_SUMMARY"
+            if ! git format-patch -1 --stdout "$c" | /tmp/cp/checkpatch.pl --spelling_file /tmp/cp/spelling.txt - > cp.out 2>&1; then
+              rc=1
+            fi
+            cat cp.out
+            tail -3 cp.out | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          done
+          exit $rc
+
+  test:
+    name: ./test (${{ matrix.build }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [plain, sanitizer]
+    steps:
+      - name: Skip sanitizer job unless extras
+        if: matrix.build == 'sanitizer' && inputs.extras != 'true'
+        run: echo skipped
+      - uses: actions/checkout@v5
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - name: Show commit and kernel
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        run: |
+          { git log -1 --format='%H %s'; uname -r; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install build dependencies
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        run: >-
+          sudo apt update &&
+          sudo apt install
+          --yes --no-upgrade --no-install-recommends --no-install-suggests
+          make gcc libudev-dev
+      - name: Build mdadm
+        if: matrix.build == 'plain'
+        run: make -j$(nproc) BINDIR=/usr/sbin
+      - name: Build mdadm with ASan + UBSan
+        if: matrix.build == 'sanitizer' && inputs.extras == 'true'
+        run: |
+          # Report to files: mdmon and udev-started mdadm have no useful stderr.
+          sudo install -d -m 1777 /tmp/asan
+          cat > /tmp/san_opts.c <<'EOF'
+          const char *__asan_default_options(void) { return "log_path=/tmp/asan/asan:detect_leaks=0:abort_on_error=0"; }
+          const char *__ubsan_default_options(void) { return "log_path=/tmp/asan/ubsan:print_stacktrace=1"; }
+          EOF
+          gcc -c -o /tmp/san_opts.o /tmp/san_opts.c
+          make -j$(nproc) BINDIR=/usr/sbin \
+            CXFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment" \
+            LDFLAGS="-pie -fsanitize=address,undefined /tmp/san_opts.o"
+      - name: Install mdadm
+        if: matrix.build == 'plain'
+        run: sudo make BINDIR=/usr/sbin install-bin
+      - name: Install mdadm (sanitizer build, by hand so root make does not relink)
+        if: matrix.build == 'sanitizer' && inputs.extras == 'true'
+        run: |
+          sudo install -D -m 755 mdadm /usr/sbin/mdadm
+          sudo install -D -m 755 mdmon /usr/sbin/mdmon
+      - name: Print mdadm version
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        run: mdadm --version
+      - name: Set targetdir to /mnt/tmp
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        run: sed -i '/^targetdir=/s,/var/tmp,/mnt/tmp,' test
+      - name: Create targetdir
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        run: sudo mkdir -p /mnt/tmp
+      - name: Run tests
+        id: run_tests
+        if: matrix.build == 'plain' || inputs.extras == 'true'
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: >-
+          sudo timeout --signal=TERM --kill-after=30s 30m
+          ./test --skip-broken --first-free-loop
+          --disable-integrity --disable-multipath --disable-linear
+          --keep-going --skip-bigcase
+          ${TESTS:+--tests=$TESTS}
+          2>&1 | tee test.out; exit ${PIPESTATUS[0]}
+        continue-on-error: true
+      - name: Summarize
+        if: always() && (matrix.build == 'plain' || inputs.extras == 'true')
+        run: |
+          {
+            echo "### ./test (${{ matrix.build }})"
+            echo '```'
+            grep -E 'succeeded|FAILED|skipped|Skipping' test.out | sed 's/\x1b\[[0-9;]*m//g' | tail -200
+            echo '```'
+            if [ -d /tmp/asan ]; then
+              n=$(ls /tmp/asan | wc -l)
+              echo "sanitizer report files: $n"
+              if [ "$n" -gt 0 ]; then
+                echo '```'
+                sudo grep -h -E 'ERROR: AddressSanitizer|runtime error|SUMMARY' /tmp/asan/* | sort | uniq -c | sort -rn | head -40
+                echo '```'
+              fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          sudo mkdir -p /mnt/tmp/asan && sudo cp -r /tmp/asan/. /mnt/tmp/asan/ 2>/dev/null || true
+          sudo chmod -R a+r /mnt/tmp || true
+      - name: Collect test diagnostics
+        if: always() && steps.run_tests.outcome == 'failure'
+        run: |
+          sudo cp /mnt/tmp/log /mnt/tmp/current-test.log || true
+          sudo cp /mnt/tmp/stderr /mnt/tmp/current-stderr.log || true
+          sudo timeout --kill-after=5s 20s bash -c '
+            exec > /mnt/tmp/test-diagnostics.log 2>&1
+            date -u
+            ps -eo pid,ppid,stat,wchan:32,args
+            cat /proc/mdstat
+            dmesg
+          ' || true
+          sudo chmod -R a+r /mnt/tmp || true
+      - name: Collect test logs
+        if: always() && (matrix.build == 'plain' || inputs.extras == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: mdadm-test-logs-${{ matrix.build }}
+          path: |
+            /mnt/tmp/*.log
+            /mnt/tmp/asan/
+          if-no-files-found: ignore
+      - name: Fail if any test failed
+        if: steps.run_tests.outcome == 'failure'
+        run: /bin/false
+
+  codeql:
+    if: inputs.extras == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends make gcc libudev-dev
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-and-quality
+      - name: Build mdadm
+        run: make -j"$(nproc)"
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:c-cpp
+          upload: never
+          output: sarif
+      - name: Count results
+        run: |
+          python3 - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, collections
+          c = collections.Counter()
+          for f in glob.glob('sarif/*.sarif'):
+              for run in json.load(open(f))['runs']:
+                  for r in run.get('results', []):
+                      c[r['ruleId']] += 1
+          print('CodeQL results:', sum(c.values()))
+          for k, v in c.most_common():
+              print(f'- {k}: {v}')
+          EOF

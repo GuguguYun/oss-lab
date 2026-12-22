@@ -1,0 +1,179 @@
+name: mdadm at scale
+
+# scripts/mdadm-scale.sh on loop devices, one job per scenario:
+#   many     N mixed arrays (levels 0/1/4/5/6/10/linear x metadata 0.90/1.0/1.1/1.2):
+#            detail/examine/query, monitor --oneshot, fail/remove/add, grow,
+#            stop + assemble --scan, incremental in random order, -IRs
+#   members  one array with M members per level, metadata 0.90 and 1.2
+#   imsm     N IMSM containers (IMSM_NO_PLATFORM=1) with two volumes each
+#   ddf      N DDF containers with four volumes each
+#   udev     N arrays assembled by udev when all loops are re-attached at once
+#   conf     large and odd mdadm.conf files (many ARRAY lines, long lines,
+#            continuation lines, odd names, conf.d with many files)
+#   names    array names of many lengths and characters
+# mdadm under test: <repo>@<ref> built with ASan + UBSan (or plain), installed
+# as /usr/sbin/mdadm and mdmon. Read-only commands are also run with Ubuntu's
+# own mdadm (unpacked, not installed) and the outputs diffed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: md-raid-utilities/mdadm
+      ref:
+        default: main
+      scenarios:
+        default: "many members imsm ddf udev conf names"
+      n:
+        description: arrays / containers
+        default: "100"
+      m:
+        description: member counts for "members"
+        default: "27 28 64 256 512"
+      tmo:
+        description: seconds per command
+        default: "300"
+      build:
+        description: "asan or plain"
+        default: asan
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        env:
+          SCEN: ${{ inputs.scenarios }}
+        run: echo "matrix=$(printf '%s\n' $SCEN | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  scale:
+    needs: prep
+    name: ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+          fetch-depth: 0
+      - name: Show commit and kernel
+        run: |
+          { echo "### ${{ matrix.scenario }}"; git -C src log -1 --format='%H %s'; uname -r; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install dependencies and md modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make gcc libudev-dev bc > /dev/null
+          for m in raid0 raid1 raid10 raid456 linear; do
+            sudo modprobe $m 2>/dev/null || echo "no module $m"
+          done
+          if ! grep -q raid456 /proc/modules; then
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" > /dev/null || true
+            for m in raid0 raid1 raid10 raid456 linear; do sudo modprobe $m 2>/dev/null || echo "still no module $m"; done
+          fi
+          cat /proc/mdstat | tee -a "$GITHUB_STEP_SUMMARY"
+          ls /usr/lib/udev/rules.d /lib/udev/rules.d 2>/dev/null | grep -i md || true
+          dpkg -l mdadm 2>/dev/null | tail -1 || true
+      - name: Unpack Ubuntu's mdadm
+        run: |
+          mkdir -p /tmp/deb && cd /tmp/deb
+          apt-get download mdadm
+          sudo dpkg-deb -x mdadm_*.deb /opt/distro
+          ref=$(find /opt/distro -name mdadm -type f -perm -u+x | head -1)
+          echo "REF_MD=$ref" >> "$GITHUB_ENV"
+          echo "Ubuntu mdadm: $(ls mdadm_*.deb) -> $($ref --version 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build and install mdadm under test
+        working-directory: src
+        run: |
+          sudo install -d -m 1777 /tmp/asan
+          if [ "${{ inputs.build }}" = asan ]; then
+            cat > /tmp/san_opts.c <<'EOF'
+          const char *__asan_default_options(void) { return "log_path=/tmp/asan/asan:detect_leaks=0:abort_on_error=0"; }
+          const char *__ubsan_default_options(void) { return "log_path=/tmp/asan/ubsan:print_stacktrace=1"; }
+          EOF
+            gcc -c -o /tmp/san_opts.o /tmp/san_opts.c
+            make -j$(nproc) BINDIR=/usr/sbin \
+              CXFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment" \
+              LDFLAGS="-pie -fsanitize=address,undefined /tmp/san_opts.o" > make.log 2>&1 || { tail -50 make.log; exit 1; }
+          else
+            make -j$(nproc) BINDIR=/usr/sbin > make.log 2>&1 || { tail -50 make.log; exit 1; }
+          fi
+          # install by hand: a make run as root would rebuild ReadMe.o (git
+          # describe fails for root in a runner-owned tree) without the flags
+          sudo install -D -m 755 mdadm /usr/sbin/mdadm
+          sudo install -D -m 755 mdmon /usr/sbin/mdmon
+          sudo make -C udev BINDIR=/usr/sbin install > /dev/null
+          ls /usr/lib/udev/rules.d /lib/udev/rules.d 2>/dev/null | grep -i md || true
+          /usr/sbin/mdadm --version 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${{ matrix.scenario }}" != udev ]; then
+            # keep udev from assembling arrays behind the script's back
+            sudo ln -sf /dev/null /etc/udev/rules.d/64-md-raid-assembly.rules
+          fi
+          sudo udevadm control --reload
+      - name: Run
+        env:
+          SCEN: ${{ matrix.scenario }}
+          N: ${{ inputs.n }}
+          M: ${{ inputs.m }}
+          TMO: ${{ inputs.tmo }}
+        run: |
+          sudo env MD=/usr/sbin/mdadm REF_MD="$REF_MD" N="$N" M="$M" TMO="$TMO" \
+            bash lab/scripts/mdadm-scale.sh "$SCEN" /tmp/out/"$SCEN" 2>&1 | tail -40
+      - name: Summarize
+        if: always()
+        env:
+          SCEN: ${{ matrix.scenario }}
+        run: |
+          o=/tmp/out/$SCEN
+          sudo chmod -R a+rX /tmp/out /tmp/asan || true
+          {
+            echo '```'
+            cat $o/summary 2>/dev/null
+            echo '```'
+            echo "#### notes"
+            echo '```'
+            head -c 30000 $o/notes 2>/dev/null
+            echo '```'
+            echo "#### alerts"
+            echo '```'
+            head -c 20000 $o/alerts 2>/dev/null
+            echo '```'
+            echo "#### sanitizer reports (unique)"
+            echo '```'
+            grep -h -E 'ERROR: AddressSanitizer|runtime error|SUMMARY: ' /tmp/asan/* 2>/dev/null | sed 's/==[0-9]*==//' | sort | uniq -c | sort -rn | head -40
+            echo '```'
+            echo "#### diffs against Ubuntu's mdadm (first 300 lines)"
+            echo '```'
+            head -300 $o/diffs 2>/dev/null
+            echo '```'
+            echo "#### dmesg (md, last 40)"
+            echo '```'
+            sudo dmesg | grep -E 'md|raid' | tail -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p /tmp/upload
+          cp -r $o /tmp/upload/ 2>/dev/null || true
+          cp -r /tmp/asan /tmp/upload/asan 2>/dev/null || true
+          sudo dmesg > /tmp/upload/dmesg.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mdadm-scale-${{ matrix.scenario }}
+          path: /tmp/upload
