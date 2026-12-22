@@ -1,0 +1,47 @@
+name: libarchive selected tests
+
+# One Ubuntu cmake build of <repo>@<ref> and a run of the named
+# libarchive_test / bsdtar_test / bsdcpio_test cases (to show a new test
+# failing on the old code, or to rerun a few cases quickly).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/libarchive
+      ref:
+        required: true
+      libarchive_tests:
+        description: space separated libarchive_test names
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Build
+        run: |
+          echo "commit: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake libssl-dev libacl1-dev libbz2-dev liblzma-dev liblz4-dev libzstd-dev libxml2-dev zlib1g-dev > /dev/null
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug > /dev/null
+          cmake --build build -j"$(nproc)" --target libarchive_test > /dev/null
+      - name: Run tests
+        run: |
+          cd build
+          set +e
+          ./bin/libarchive_test -r ../libarchive/test ${{ inputs.libarchive_tests }} > ../tests.log 2>&1; rc=$?
+          set -e
+          { echo "libarchive_test ${{ inputs.libarchive_tests }}: exit $rc"; echo '```'; grep -E "^[0-9]+: |Assertion|^\S+\.c:[0-9]+:|Tests failed|Assertions (checked|failed)" ../tests.log | head -60; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
