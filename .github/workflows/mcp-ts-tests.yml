@@ -1,0 +1,46 @@
+name: mcp typescript-sdk selected tests
+
+# Installs <repo>@<ref> and runs vitest on the given test files of one package
+# (to show a new test failing on the old code).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/typescript-sdk
+      ref:
+        required: true
+      package:
+        default: "@modelcontextprotocol/server"
+      files:
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          run_install: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Test
+        run: |
+          echo "commit: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pnpm install --frozen-lockfile > /dev/null
+          set +e
+          pnpm --filter "${{ inputs.package }}" exec vitest run ${{ inputs.files }} > ../t.log 2>&1; rc=$?
+          { echo "vitest ${{ inputs.files }}: exit $rc"; echo '```'; grep -E "✓|×|FAIL|Tests |Test Files|AssertionError|expected" ../t.log | head -40; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
