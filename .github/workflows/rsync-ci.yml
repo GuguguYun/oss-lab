@@ -1,0 +1,37 @@
+name: rsync CI copy
+
+# Runs copies of upstream rsync's Linux, Diagnostics (lint, Python 3.7, ASan,
+# coverage, static analysis, archived peers), Valgrind, macOS, BSD and Archive
+# workflows (as in ci-pr.yml, all selected) on <repo>@<ref>. Not copied:
+# Android, Other (Cygwin, Solaris) and the cross-run interoperability tests.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/rsync
+      ref:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    uses: ./.github/workflows/rsync-ci-linux.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}", ubuntu: true, almalinux: true, alpine: true }
+  diagnostics:
+    uses: ./.github/workflows/rsync-ci-diagnostics.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}", lint: true, python_37: true, asan: true, coverage: true, static_analysis: true, versions: true }
+  valgrind:
+    uses: ./.github/workflows/rsync-ci-valgrind.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}" }
+  macos:
+    uses: ./.github/workflows/rsync-ci-macos.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}" }
+  bsd:
+    uses: ./.github/workflows/rsync-ci-bsd.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}" }
+  archive:
+    uses: ./.github/workflows/rsync-ci-archive.yml
+    with: { repo: "${{ inputs.repo }}", ref: "${{ inputs.ref }}" }
