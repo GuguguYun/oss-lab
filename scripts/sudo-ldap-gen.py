@@ -29,9 +29,6 @@ families
             <top> also includes a netgroup with (,,) after the DAG, so the
             rule matches only once the DAG has been walked.
             netgroup_base ou=nest<K> / ou=nest<K>m.
-  ngesc     ldapu is in a single netgroup named "ne" + "*" * L, one
-            ou=ngesc<L> per L, for sudo_ldap_build_pass1's netgroup budget.
-            Sizes may be ranges ("1-900").  Tier x<L>, sudoers base ou=escbase.
 """
 import os
 import random
@@ -215,14 +212,6 @@ def nest_tier(out, k, match):
     return tier
 
 
-def ngesc_tier(out, l):
-    ou = "ou=ngesc%d,%s" % (l, BASE)
-    entry(out, ou, "organizationalUnit", [("ou", "ngesc%d" % l)])
-    cn = "ne" + "*" * l
-    entry(out, "cn=%s,%s" % (cn, ou), "nisNetgroup",
-          [("cn", cn), ("nisNetgroupTriple", "(,%s,)" % USER)])
-
-
 def expand(args):
     for a in args:
         if "-" in a:
@@ -240,15 +229,10 @@ def main():
     entry(out, SUDOERS, "organizationalUnit", [("ou", "SUDOers")])
     netgroups(out, outdir)
     tiers = []
-    if family == "ngesc":
-        tier_head(out, "escbase")
     for s in sizes:
         if family == "nest":
             tiers.append(nest_tier(out, s, False))
             tiers.append(nest_tier(out, s, True))
-        elif family == "ngesc":
-            ngesc_tier(out, s)
-            tiers.append("x%d" % s)
         elif family == "entries":
             ou = tier_head(out, "e%d" % s)
             mixed_entries(out, ou, s, rng)
