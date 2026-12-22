@@ -1,0 +1,78 @@
+name: nvme-cli A/B
+
+# Builds two refs of nvme-cli on the same runner (ASan+UBSan and plain
+# release) and runs the list / topology / memblaze lat-log commands
+# against kernel nvmet targets (loop, loop duplicate, tcp with two paths),
+# next to the distro nvme.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: base <owner/repo>@<ref>
+        default: linux-nvme/nvme-cli@master
+      head:
+        description: head <owner/repo>@<ref>
+        default: GuguguYun/nvme-cli@topology-loop-address
+      iterations:
+        default: "5"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - name: checkout base and head
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+        run: |
+          for side in base head; do
+            spec=$([ $side = base ] && echo "$BASE" || echo "$HEAD")
+            git clone -q "https://github.com/${spec%@*}.git" $side
+            git -C $side checkout -q "${spec#*@}"
+            echo "$side: $(git -C $side log -1 --format='%H %s')"
+          done
+      - name: deps
+        run: |
+          uname -a
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq meson ninja-build pkg-config \
+            libjson-c-dev libkeyutils-dev libssl-dev libnvme1 >/dev/null
+          sudo modprobe nvmet || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+          mkdir -p /tmp/distro && cd /tmp/distro && apt-get download -q nvme-cli && dpkg-deb -x nvme-cli_*.deb root
+          /tmp/distro/root/usr/sbin/nvme version
+      - name: build
+        run: |
+          for side in base head; do
+            ( cd $side
+              meson setup b-asan --buildtype=debug -Db_sanitize=address,undefined --prefix=/usr \
+                --sysconfdir=/etc -Ddocs=false -Dpython=disabled -Dtests=false -Dexamples=false > /tmp/$side-asan.log 2>&1 &&
+              ninja -C b-asan >> /tmp/$side-asan.log 2>&1 || { tail -40 /tmp/$side-asan.log; exit 1; }
+              meson setup b-plain --buildtype=release --prefix=/usr --sysconfdir=/etc -Ddocs=false \
+                -Dpython=disabled -Dtests=false -Dexamples=false > /tmp/$side-plain.log 2>&1 &&
+              ninja -C b-plain >> /tmp/$side-plain.log 2>&1 || { tail -40 /tmp/$side-plain.log; exit 1; } )
+          done
+      - name: run
+        run: |
+          sudo bash lab/scripts/nvme-ab.sh ${{ inputs.iterations }} \
+            base-asan="$PWD/base/b-asan/nvme" head-asan="$PWD/head/b-asan/nvme" \
+            base-plain="$PWD/base/b-plain/nvme" head-plain="$PWD/head/b-plain/nvme" \
+            distro-2.x=/tmp/distro/root/usr/sbin/nvme | tee /tmp/ab.md
+          {
+            echo "base: $(git -C base log -1 --format='%h %s')"
+            echo
+            echo "head: $(git -C head log -1 --format='%h %s')"
+            echo
+            cat /tmp/ab.md
+          } >> "$GITHUB_STEP_SUMMARY"
