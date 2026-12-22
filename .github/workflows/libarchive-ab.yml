@@ -1,0 +1,65 @@
+name: libarchive A/B
+
+# Builds <repo>@<base> and <repo>@<head> (plain cmake, bsdtar static) on the
+# same runner and runs scripts/libarchive/<script> as root <runs> times per
+# side with that side's bsdtar. The script prints table rows (HDR=1: header).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/libarchive
+      base:
+        default: master
+      head:
+        required: true
+      script:
+        required: true
+      runs:
+        default: "3"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - name: Build both sides
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake libssl-dev libacl1-dev libbz2-dev liblzma-dev liblz4-dev libzstd-dev libxml2-dev zlib1g-dev cpio > /dev/null
+          for s in base head; do
+            echo "$s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            cmake -S $s -B b-$s -DCMAKE_BUILD_TYPE=Release -DENABLE_TEST=OFF -DENABLE_WERROR=OFF > /dev/null
+            cmake --build b-$s -j"$(nproc)" --target bsdtar > /dev/null
+            b-$s/bin/bsdtar --version
+          done
+          echo "GNU cpio: $(cpio --version | head -1)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run
+        run: |
+          chmod +x lab/scripts/libarchive/*.sh
+          HDR=1 lab/scripts/libarchive/${{ inputs.script }} | tee -a "$GITHUB_STEP_SUMMARY"
+          for i in $(seq ${{ inputs.runs }}); do
+            for s in base head; do
+              sudo SIDE="$s#$i" lab/scripts/libarchive/${{ inputs.script }} "$PWD/b-$s/bin/bsdtar" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
