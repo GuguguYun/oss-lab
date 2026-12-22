@@ -78,13 +78,21 @@ same() {
 	return $rh
 }
 
-mkloop() { # mkloop <name> <MiB>
+# mkloop <name> <MiB>: new loop device in LOOP, also appended to LOOPS.
+# Not to be called in $(...): LOOPS must be updated in this shell.
+mkloop() {
 	rm -f "$IMG/$1.img"
 	truncate -s "${2}M" "$IMG/$1.img"
-	local d
-	d=$(losetup -f --show "$IMG/$1.img") || return 1
-	LOOPS+=("$d")
-	echo "$d"
+	LOOP=$(losetup -f --show "$IMG/$1.img") || return 1
+	LOOPS+=("$LOOP")
+}
+
+wait_idle() {
+	local k
+	for ((k = 0; k < 150; k++)); do
+		grep -qE 'resync|recovery|reshape|check' /proc/mdstat || return 0
+		sleep 2
+	done
 }
 
 mdstat_count() { grep -c '^md' /proc/mdstat; }
@@ -137,7 +145,7 @@ create_mixed() {
 		k=$(( $(mindisks "$lvl") + (i % 3) ))
 		devs=()
 		for ((j = 0; j < k; j++)); do
-			d=$(mkloop "a${i}d$j" 32) || { note "losetup failed at array $i"; return 1; }
+			mkloop "a${i}d$j" 32 && d=$LOOP || { note "losetup failed at array $i"; return 1; }
 			devs+=("$d")
 		done
 		if ((i % 2)); then name=/dev/md/arr$i; else name=/dev/md$((i + 200)); fi
@@ -167,6 +175,11 @@ scen_many() {
 	run "$MD" --monitor --scan --oneshot --test --program="$out/prog.sh" -c "$out/mdadm.conf"
 	note "monitor --oneshot --test events: $(wc -l < "$out/monitor-events" 2> /dev/null || echo 0)"
 
+	# let the initial resyncs finish, as an admin would before maintenance
+	echo 200000 > /proc/sys/dev/raid/speed_limit_max
+	wait_idle
+	note "before manage: mdstat busy=$(grep -cE 'resync|recovery|reshape' /proc/mdstat)"
+
 	# manage: fail / remove / add back one member of every redundant array
 	local name lvl meta devs
 	while read -r name lvl meta devs; do
@@ -177,31 +190,30 @@ scen_many() {
 			;;
 		esac
 	done < "$out/arrays"
+	wait_idle
 	run "$MD" --monitor --scan --oneshot --program="$out/prog.sh" -c "$out/mdadm.conf"
 
 	# grow: raid1 +1 member, raid5 +1 member (1.x only), bitmaps
-	local i=0 d
+	local i=0 d n
 	while read -r name lvl meta devs; do
 		i=$((i + 1))
+		n=$("$MD" --detail "$name" 2> /dev/null | awk '/Raid Devices :/ {print $4}')
+		[ -n "$n" ] || continue
 		case "$lvl:$meta" in
 		1:*)
-			d=$(mkloop "g$i" 40)
-			run "$MD" --grow "$name" --raid-devices=+1 --add "$d"
+			mkloop "g$i" 40; d=$LOOP
+			run "$MD" --grow "$name" --raid-devices=$((n + 1)) --add "$d"
 			;;
 		5:1.*)
-			d=$(mkloop "g$i" 40)
-			run "$MD" --manage "$name" --add "$d" && run "$MD" --grow "$name" --raid-devices=+1
+			mkloop "g$i" 40; d=$LOOP
+			run "$MD" --manage "$name" --add "$d" && run "$MD" --grow "$name" --raid-devices=$((n + 1))
 			;;
 		6:1.2|10:1.2)
 			run "$MD" --grow "$name" --bitmap=internal && run "$MD" --grow "$name" --bitmap=none
 			;;
 		esac
 	done < "$out/arrays"
-	echo 200000 > /proc/sys/dev/raid/speed_limit_max
-	for ((i = 0; i < 120; i++)); do
-		grep -qE 'resync|recovery|reshape' /proc/mdstat || break
-		sleep 2
-	done
+	wait_idle
 	note "after grow: mdstat busy=$(grep -cE 'resync|recovery|reshape' /proc/mdstat)"
 	views
 
@@ -244,7 +256,7 @@ scen_members() {
 			for lvl in 0 1 5 6 10; do
 				devs=()
 				for ((j = 0; j < m; j++)); do
-					d=$(mkloop "m${j}" 24) || { note "losetup failed at member $j"; break; }
+					mkloop "m${j}" 24 && d=$LOOP || { note "losetup failed at member $j"; break; }
 					devs+=("$d")
 				done
 				name=/dev/md/big
@@ -265,7 +277,7 @@ scen_members() {
 						run "$MD" --manage "$name" --fail "${devs[$((m / 2))]}"
 						run "$MD" --manage "$name" --remove "${devs[$((m / 2))]}"
 						run "$MD" --manage "$name" --add "${devs[$((m / 2))]}"
-						sp=$(mkloop "spare" 24)
+						mkloop "spare" 24; sp=$LOOP
 						run "$MD" --manage "$name" --add "$sp"
 						same --detail "$name"
 					fi
@@ -293,7 +305,7 @@ scen_imsm() {
 		k=$((2 + i % 5))
 		devs=()
 		for ((j = 0; j < k; j++)); do
-			d=$(mkloop "c${i}d$j" 128) || break
+			mkloop "c${i}d$j" 128 && d=$LOOP || break
 			devs+=("$d")
 		done
 		c=/dev/md/imsm$i
@@ -345,7 +357,7 @@ scen_ddf() {
 		k=$((4 + (i % 4) * 4))
 		devs=()
 		for ((j = 0; j < k; j++)); do
-			d=$(mkloop "c${i}d$j" 96) || break
+			mkloop "c${i}d$j" 96 && d=$LOOP || break
 			devs+=("$d")
 		done
 		c=/dev/md/ddf$i
@@ -417,7 +429,7 @@ scen_udev() {
 # mdadm.conf parsing: big and odd config files against a few real arrays
 scen_conf() {
 	local i d devs=()
-	for i in 0 1 2 3; do devs+=("$(mkloop "cf$i" 40)"); done
+	for i in 0 1 2 3; do mkloop "cf$i" 40; devs+=("$LOOP"); done
 	run "$MD" --create /dev/md/cfa --run --level=1 --raid-devices=2 --metadata=1.2 "${devs[0]}" "${devs[1]}"
 	run "$MD" --create /dev/md/cfb --run --level=1 --raid-devices=2 --metadata=0.90 "${devs[2]}" "${devs[3]}"
 	udevadm settle
@@ -515,13 +527,13 @@ scen_names() {
 	for meta in 1.2 0.90 1.0; do
 		for n in "${names[@]}"; do
 			k=$((k + 1))
-			d1=$(mkloop "n${k}a" 24)
-			d2=$(mkloop "n${k}b" 24)
+			mkloop "n${k}a" 24; d1=$LOOP
+			mkloop "n${k}b" 24; d2=$LOOP
 			run "$MD" --create "/dev/md/$n" --run --level=1 --raid-devices=2 --metadata="$meta" "$d1" "$d2"
 			note "create meta=$meta name=[$n] rc=$? $(last_err | tail -1)"
 			[ "$meta" = 0.90 ] && continue
-			d1=$(mkloop "n${k}c" 24)
-			d2=$(mkloop "n${k}d" 24)
+			mkloop "n${k}c" 24; d1=$LOOP
+			mkloop "n${k}d" 24; d2=$LOOP
 			run "$MD" --create "/dev/md/x$k" --name="$n" --run --level=1 --raid-devices=2 --metadata="$meta" "$d1" "$d2"
 			note "create meta=$meta --name=[$n] rc=$? $(last_err | tail -1)"
 		done
