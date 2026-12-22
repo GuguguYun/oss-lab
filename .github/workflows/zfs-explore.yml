@@ -1,0 +1,98 @@
+name: zfs userspace exploration
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "<owner/repo> to build"
+        default: openzfs/zfs
+      ref:
+        description: branch, tag or commit
+        default: master
+      groups:
+        description: "space separated groups of scripts/zfs-explore-groups.sh"
+        default: "datasets snapshots names vdevs import send zdb args tools"
+      scale:
+        description: multiplier for the big counts
+        default: "1"
+      limit:
+        description: seconds per command before it is killed
+        default: "1200"
+      sanitize:
+        description: build with --enable-asan --enable-ubsan
+        type: boolean
+        default: true
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          GROUPS_IN: ${{ inputs.groups }}
+        run: echo "matrix=$(printf '%s\n' $GROUPS_IN | jq -Rnc '[inputs | select(length > 0)]')" >> "$GITHUB_OUTPUT"
+
+  explore:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: zfs
+      - name: Install dependencies
+        run: |
+          sudo apt-get purge -y snapd google-chrome-stable firefox
+          ONLY_DEPS=1 zfs/.github/workflows/scripts/qemu-3-deps-vm.sh ubuntu24
+          sudo apt-get install -y attr jq
+      - name: Build and load
+        run: |
+          cd zfs
+          git log -1 --format='tested: %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -i '/DEBUG_CFLAGS="-Werror"/s/^/#/' config/zfs-build.m4
+          ./autogen.sh > ../autogen.log 2>&1 || { tail -50 ../autogen.log; exit 1; }
+          san=""
+          ${{ inputs.sanitize }} && san="--enable-asan --enable-ubsan"
+          ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+            --enable-debug $san > ../configure.log 2>&1 || { tail -80 ../configure.log; exit 1; }
+          make -j"$(nproc)" > ../make.log 2>&1 || { grep -m20 -B2 -A5 'error' ../make.log; tail -50 ../make.log; exit 1; }
+          sudo make install > ../install.log 2>&1 || { tail -50 ../install.log; exit 1; }
+          sudo ldconfig
+          sudo depmod
+          sudo modprobe zfs
+          sudo udevadm control --reload
+          zfs version | tee -a "$GITHUB_STEP_SUMMARY"
+          cat /sys/module/zfs/version
+          uname -r; nproc; free -m; df -h / /mnt
+      - name: Explore
+        env:
+          GROUP: ${{ matrix.group }}
+          SCALE: ${{ inputs.scale }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          mkdir -p logs
+          sudo -E W=/mnt/w LOGDIR="$PWD/logs" LIMIT="$LIMIT" bash scripts/zfs-explore.sh "$GROUP" "$SCALE" > explore.log 2>&1 || true
+          tail -5 explore.log
+          cat logs/summary.md >> "$GITHUB_STEP_SUMMARY" || tail -100 explore.log
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | tail -300 > dmesg.txt; grep -i -E 'panic|BUG|VERIFY|ASSERT|oops|hung' dmesg.txt | head -20 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: explore-${{ matrix.group }}
+          path: |
+            logs/
+            explore.log
+            dmesg.txt
+          if-no-files-found: ignore
