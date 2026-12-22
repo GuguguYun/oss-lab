@@ -34,6 +34,9 @@ on:
       count:
         description: "-count"
         default: "1"
+      cpu:
+        description: "-cpu list (empty = default)"
+        default: ""
 
 permissions:
   contents: read
@@ -90,10 +93,12 @@ jobs:
           PKGS: ${{ inputs.pkgs }}
           RUN: ${{ inputs.run }}
           COUNT: ${{ inputs.count }}
+          CPU: ${{ inputs.cpu }}
           FILES: ${{ inputs.files }}
         run: |
           args=(-race -count="$COUNT" -timeout=50m)
           [ -n "$RUN" ] && args+=(-v -run="$RUN")
+          [ -n "$CPU" ] && args+=(-cpu="$CPU")
           set +e
           # shellcheck disable=SC2086
           go test "${args[@]}" $PKGS > /tmp/test.log 2>&1
@@ -102,7 +107,7 @@ jobs:
           {
             echo "### $SIDE: \`$(git rev-parse HEAD)\`"
             [ "$SIDE" = base ] && [ -n "$FILES" ] && echo "files from head: \`$FILES\`"
-            echo "pkgs='$PKGS' run='$RUN' count=$COUNT exit=$rc"
+            echo "pkgs='$PKGS' run='$RUN' count=$COUNT cpu='$CPU' exit=$rc"
             echo
             echo '```'
             grep -E '^\s*--- (PASS|FAIL)' /tmp/test.log | sed -E 's/ \([0-9.]+s\)$//' | sort | uniq -c | head -80 || true
