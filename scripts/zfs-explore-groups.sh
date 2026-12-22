@@ -842,3 +842,66 @@ g_tools() {
 	r "zfs_prepare_disk" /usr/libexec/zfs/zfs_prepare_disk
 	r "zpool.d scripts" bash -c 'for s in /etc/zfs/zpool.d/*; do echo "== $s"; VDEV_PATH=/dev/null VDEV_UPATH=/dev/null VDEV_ENC_SYSFS_PATH= "$s"; done'
 }
+
+# JSON output of string values that are not plain ASCII, per locale: is the
+# output valid JSON, does the value come back unchanged, and the exit status
+g_json() {
+	mkpool tp $(vdevs "$W/d" 1 1G)
+	zfs create tp/fs
+	cat > "$W/jcheck.py" <<'PY'
+import json, sys
+want = sys.argv[1].encode("utf-8", "surrogateescape").decode("utf-8", "surrogateescape")
+data = sys.stdin.buffer.read()
+try:
+    doc = json.loads(data)
+except Exception as e:
+    print("INVALID JSON (%s), output ends %r" % (type(e).__name__, data[-60:]))
+    sys.exit(1)
+vals = []
+def walk(o):
+    if isinstance(o, dict):
+        for k, v in o.items():
+            if k == "value" and isinstance(v, str):
+                vals.append(v)
+            walk(v)
+    elif isinstance(o, list):
+        for v in o:
+            walk(v)
+walk(doc)
+print("valid; value %s" % ("unchanged" if want in vals else "CHANGED: %r" % vals[:3]))
+PY
+	local name v loc
+	for name in ascii utf8 emoji latin1 ctl; do
+		case $name in
+		ascii) v='plain' ;;
+		utf8) v='日本語' ;;
+		emoji) v='a😀b' ;;
+		latin1) v=$'caf\xe9' ;;
+		ctl) v=$'a\x01b' ;;
+		esac
+		zfs set "com.x:$name=$v" tp/fs
+		zpool set "org.x:$name=$v" tp
+		for loc in C.UTF-8 C POSIX; do
+			for cmd in "zfs get -j com.x:$name tp/fs" "zfs list -j -o name,com.x:$name tp/fs" "zpool get -j org.x:$name tp"; do
+				LC_ALL=$loc $cmd > "$W/j.out" 2> "$W/j.err"
+				local rc=$?
+				local res
+				res=$(python3 "$W/jcheck.py" "$v" < "$W/j.out")
+				n=$((n + 1))
+				row "$n" "LC_ALL=$loc $cmd [$name]" "$rc" - - "$res"
+				case $res in valid*unchanged) ;; *) echo "| $n | LC_ALL=$loc $cmd [$name] | $rc | $res |" >> "$FLAGS" ;; esac
+			done
+		done
+	done
+	# a dataset with one bad value: is the rest of the output lost?
+	zfs create tp/fs2
+	zfs set com.x:z=ok tp/fs2
+	LC_ALL=C.UTF-8 zfs get -j -r com.x:latin1,com.x:z tp > "$W/j.out"
+	n=$((n + 1))
+	row "$n" "zfs get -j -r two datasets, one bad value" "$?" - - "$(wc -c < "$W/j.out") bytes, tp/fs2 in output: $(grep -c 'tp/fs2' "$W/j.out")"
+	cp "$W/j.out" "$LOGDIR/json-two-datasets.out"
+	printf 'return {s="caf\\233"}\n' > "$W/s.lua"
+	LC_ALL=C.UTF-8 zfs program -j -n tp "$W/s.lua" > "$W/j.out" 2>&1
+	n=$((n + 1))
+	row "$n" "zfs program -j returning invalid UTF-8" "$?" - - "$(python3 -c 'import json,sys; json.load(sys.stdin); print("valid")' < "$W/j.out" 2>&1 | tail -1 | cut -c1-80)"
+}
