@@ -1,0 +1,107 @@
+name: zfs A/B on one runner
+
+# Build <base> and run ZTS tests and a reproducer script, then build and
+# install <head> over it on the same runner and run them again.  Meant for
+# userspace fixes: the module is built from each side but only loaded once
+# unless reload is set.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "<owner/repo>@<ref>"
+        default: GuguguYun/zfs@master
+      head:
+        description: "<owner/repo>@<ref>"
+        default: GuguguYun/zfs@master
+      tests:
+        description: "space separated ZTS test names (zfs-tests.sh -t)"
+        default: ""
+      script:
+        description: "reproducer in scripts/ (run as root with W=scratch dir), empty for none"
+        default: ""
+      repeat:
+        description: times to run each test and the script
+        default: "3"
+      sanitize:
+        type: boolean
+        default: true
+      reload:
+        description: reload the kernel module for head
+        type: boolean
+        default: false
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get purge -y snapd google-chrome-stable firefox
+          git clone -q --depth 1 https://github.com/openzfs/zfs.git deps-src
+          ONLY_DEPS=1 deps-src/.github/workflows/scripts/qemu-3-deps-vm.sh ubuntu24
+      - name: A/B
+        env:
+          BASE: ${{ inputs.base }}
+          HEAD: ${{ inputs.head }}
+          TESTS: ${{ inputs.tests }}
+          SCRIPT: ${{ inputs.script }}
+          REPEAT: ${{ inputs.repeat }}
+          SAN: ${{ inputs.sanitize }}
+          RELOAD: ${{ inputs.reload }}
+        run: |
+          set -u
+          mkdir -p out
+          echo "| side | commit | what | run | exit | result |" > out/table.md
+          echo "|---|---|---|---|---|---|" >> out/table.md
+          san=""; $SAN && san="--enable-asan --enable-ubsan"
+          for side in base head; do
+            spec=$BASE; [ $side = head ] && spec=$HEAD
+            git clone -q --filter=blob:none "https://github.com/${spec%@*}.git" $side
+            git -C $side checkout -q "${spec#*@}"
+            commit=$(git -C $side log -1 --format='%h %s')
+            echo "$side: $commit" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $side && sed -i '/DEBUG_CFLAGS="-Werror"/s/^/#/' config/zfs-build.m4 &&
+              ./autogen.sh && ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --enable-debug $san &&
+              make -j"$(nproc)") > out/$side-build.log 2>&1 || { tail -60 out/$side-build.log; exit 1; }
+            if [ $side = head ] && $RELOAD; then sudo /usr/share/zfs/zfs.sh -u || true; fi
+            sudo make -C $side install > out/$side-install.log 2>&1 || { tail -40 out/$side-install.log; exit 1; }
+            sudo ldconfig; sudo depmod
+            if [ $side = base ] || $RELOAD; then sudo modprobe zfs; fi
+            zfs version | paste -sd' '
+            for t in $TESTS; do
+              for i in $(seq 1 "$REPEAT"); do
+                /usr/share/zfs/zfs-tests.sh -vx -t "$t" > out/$side-$t-$i.log 2>&1
+                rc=$?
+                res=$(grep -m1 -oE '\[(PASS|FAIL|SKIP|KILLED)\]' out/$side-$t-$i.log || echo none)
+                echo "| $side | ${commit%% *} | ZTS $t | $i | $rc | $res |" >> out/table.md
+              done
+            done
+            if [ -n "$SCRIPT" ]; then
+              for i in $(seq 1 "$REPEAT"); do
+                sudo -E W=/var/tmp/ab-$side-$i bash "scripts/$SCRIPT" > out/$side-script-$i.log 2>&1
+                rc=$?
+                res=$(grep -m1 '^RESULT' out/$side-script-$i.log | cut -c1-200 | tr '|' '/')
+                echo "| $side | ${commit%% *} | $SCRIPT | $i | $rc | ${res:-no RESULT line} |" >> out/table.md
+              done
+            fi
+          done
+          cat out/table.md >> "$GITHUB_STEP_SUMMARY"
+          cat out/table.md
+          sudo dmesg | grep -iE 'segfault|zfs\[|BUG|panic' | tail -20 > out/dmesg.txt || true
+          {
+            echo; echo "dmesg (segfault lines):"; echo '```'; cat out/dmesg.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in out/*-1.log; do
+            echo "== $f"; grep -E 'AddressSanitizer|runtime error|SEGV|too long|Segmentation|\[(PASS|FAIL)\]' "$f" | head -15
+          done
+      - name: Collect ZTS logs
+        if: always()
+        run: sudo tar -czf out/zts-results.tgz /var/tmp/test_results 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zfs-ab
+          path: out/
