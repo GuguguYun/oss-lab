@@ -1,0 +1,68 @@
+name: mcp typescript-sdk A/B probe
+
+# Builds <repo>@<base> and <repo>@<head> of the MCP TypeScript SDK on the same
+# runner and runs scripts/mcp-ts/probe.mjs (stdio and HTTP) against the same
+# probe server on each side; prints both tables.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/typescript-sdk
+      base:
+        default: main
+      head:
+        required: true
+      filter:
+        description: grep -E filter for the rows to show (empty = all)
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          run_install: false
+          package_json_file: base/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build both sides
+        run: |
+          for s in base head; do
+            echo "$s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $s && pnpm install --frozen-lockfile > /dev/null && pnpm run build:all > /dev/null && cp ../lab/scripts/mcp-ts/probe-server.ts examples/tools/)
+          done
+      - name: Probe both sides
+        run: |
+          for s in base head; do
+            cd $s/examples/tools
+            ./node_modules/.bin/tsx probe-server.ts http 18900 > /tmp/http-$s.log 2>&1 &
+            pid=$!
+            for i in $(seq 60); do grep -q listening /tmp/http-$s.log && break; sleep 1; done
+            { echo "### $s: stdio"; node ../../../lab/scripts/mcp-ts/probe.mjs stdio ./node_modules/.bin/tsx probe-server.ts stdio | grep -E "^\| probe|^\|---|${{ inputs.filter || '.' }}"; echo; echo "### $s: HTTP"; node ../../../lab/scripts/mcp-ts/probe.mjs http http://127.0.0.1:18900/mcp | grep -E "^\| probe|^\|---|${{ inputs.filter || '.' }}"; echo; } | tee -a "$GITHUB_STEP_SUMMARY"
+            kill $pid
+            cd ../../..
+          done
