@@ -17,7 +17,7 @@ on:
         description: branch, tag or commit
         default: master
       scenarios:
-        description: comma separated subset of topology,bigns,fabrics,churn,args0..args3 (empty = all)
+        description: comma separated subset of topology,bigns,fabrics,churn,misc,args0..args3 (empty = all)
         default: ""
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sc: [topology, bigns, fabrics, churn, args0, args1, args2, args3]
+        sc: [topology, bigns, fabrics, churn, misc, args0, args1, args2, args3]
     steps:
       - name: selected?
         id: sel

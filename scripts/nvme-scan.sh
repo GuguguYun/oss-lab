@@ -378,6 +378,41 @@ churn)
 	wait $cp
 	run "disconnect-all" disconnect-all
 	;;
+misc)
+	# the same subsystems seen by two host NQNs; namespaces that come and go
+	setup_hostnqn
+	load_modules || { echo "modules missing"; exit 1; }
+	mkport 1 loop
+	mkport 2 tcp 127.0.0.1 4420
+	u2=$(cat /proc/sys/kernel/random/uuid)
+	H2=nqn.2014-08.org.nvmexpress:uuid:$u2
+	for ((i = 1; i <= 4; i++)); do
+		mksub "nqn.2026-12.io.osslab:mh-$i" 3 && link "nqn.2026-12.io.osslab:mh-$i" 1 && link "nqn.2026-12.io.osslab:mh-$i" 2
+	done
+	for ((i = 1; i <= 4; i++)); do
+		run "connect host1" connect -t loop -n "nqn.2026-12.io.osslab:mh-$i" --nr-io-queues=1
+		run "connect host2" connect -t tcp -a 127.0.0.1 -s 4420 -n "nqn.2026-12.io.osslab:mh-$i" --hostnqn="$H2" --hostid="$u2" --nr-io-queues=1
+	done
+	settle 3
+	echo "multihost: ctrls=$(ctrls | wc -l) nsdevs=$(nsdevs | wc -l)" >> "$OUT/env.txt"
+	ls -l /sys/class/nvme-subsystem/ >> "$OUT/env.txt" 2>&1
+	enum_cmds multihost
+	for c in $(ctrls | head -2); do per_ctrl_cmds "$c"; done
+	# disable a namespace, add one, grow one
+	echo 0 > "$CFS/subsystems/nqn.2026-12.io.osslab:mh-1/namespaces/2/enable"
+	mkns "nqn.2026-12.io.osslab:mh-1" 9
+	img=$IMG/$(echo "nqn.2026-12.io.osslab:mh-2" | md5sum | cut -c1-12)-1
+	truncate -s 64M "$img"
+	echo 1 > "$CFS/subsystems/nqn.2026-12.io.osslab:mh-2/namespaces/1/revalidate_size" 2>/dev/null
+	settle 5
+	echo "after ns changes: nsdevs=$(nsdevs | wc -l)" >> "$OUT/env.txt"
+	enum_cmds ns-changed
+	run "disconnect host2" disconnect -n "nqn.2026-12.io.osslab:mh-3"
+	settle 2
+	enum_cmds partial
+	run "disconnect-all" disconnect-all
+	settle 2
+	;;
 args)
 	setup_hostnqn
 	load_modules || { echo "modules missing"; exit 1; }
