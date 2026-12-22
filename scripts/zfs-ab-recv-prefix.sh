@@ -20,7 +20,7 @@ for opt in -d -e; do
 	zfs receive $opt "rld/$dest" < "$W/inc" > "$W/out" 2> "$W/err"
 	rc=$?
 	echo "== zfs receive $opt: exit $rc"; cat "$W/err"
-	res="$res $opt: exit $rc ($(grep -m1 -E 'AddressSanitizer|too long|cannot' "$W/err" | cut -c1-90));"
+	res="$res $opt: exit $rc ($(grep -m1 -E 'runtime error|AddressSanitizer|too long|cannot' "$W/err" | sed 's/^.*runtime error: /UBSan: /' | cut -c1-90));"
 done
 children=$(zfs list -H -r -o name "rld/$dest" | wc -l)
 echo "RESULT$res datasets under dest: $((children - 1))"

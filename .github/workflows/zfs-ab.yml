@@ -76,7 +76,7 @@ jobs:
               for i in $(seq 1 "$REPEAT"); do
                 /usr/share/zfs/zfs-tests.sh -vx -t "$t" > out/$side-$t-$i.log 2>&1
                 rc=$?
-                res=$(grep -m1 -oE '\[(PASS|FAIL|SKIP|KILLED)\]' out/$side-$t-$i.log || echo none)
+                res=$(grep "/$t" out/$side-$t-$i.log | grep -m1 -oE '\[(PASS|FAIL|SKIP|KILLED)\]' || echo none)
                 echo "| $side | ${commit%% *} | ZTS $t | $i | $rc | $res |" >> out/table.md
               done
             done
