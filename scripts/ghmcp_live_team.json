@@ -1,0 +1,26 @@
+[
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "github",
+   "team_slug": "definitely-not-a-team-xyz"
+  },
+  "note": "missing team"
+ },
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "definitely-not-an-org-xyz-123",
+   "team_slug": "x"
+  },
+  "note": "missing org"
+ },
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "github",
+   "team_slug": "copilot"
+  },
+  "note": "team not visible to this token"
+ }
+]
