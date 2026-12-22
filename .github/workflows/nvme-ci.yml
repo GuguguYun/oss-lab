@@ -195,7 +195,8 @@ jobs:
           set -e
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends abigail-tools
-          git fetch -q --tags https://github.com/linux-nvme/nvme-cli.git
+          # --force: a fork may carry an old copy of a moved tag (nightly)
+          git fetch -q --force --tags https://github.com/linux-nvme/nvme-cli.git
           baseline=""
           for tag in $(git tag --list 'v*' | grep -E '^v([3-9][0-9]*)\.[0-9]+(\.[0-9]+)?$' | sort -rV); do
             if git merge-base --is-ancestor "${tag}" HEAD 2>/dev/null; then
