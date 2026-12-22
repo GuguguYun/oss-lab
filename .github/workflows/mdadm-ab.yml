@@ -122,7 +122,7 @@ jobs:
               echo '```'
               sed 's/\x1b\[[0-9;]*m//g' $side.test.out | grep -E 'succeeded|FAILED|Skipping|skipped' | head -40
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
             sudo cp /mnt/tmp/log $side.test.log 2>/dev/null || true
             sudo mdadm -Ss 2>/dev/null || true
           done
@@ -130,6 +130,7 @@ jobs:
       - name: Sanitizer reports
         if: always()
         run: |
+          set +e +o pipefail
           {
             echo '```'
             grep -h -E 'ERROR: AddressSanitizer|runtime error|SUMMARY: ' /tmp/asan/* 2>/dev/null | sed 's/==[0-9]*==//' | sort | uniq -c | sort -rn | head -20
