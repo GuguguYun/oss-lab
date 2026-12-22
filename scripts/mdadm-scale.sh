@@ -140,7 +140,7 @@ create_mixed() {
 			d=$(mkloop "a${i}d$j" 32) || { note "losetup failed at array $i"; return 1; }
 			devs+=("$d")
 		done
-		if ((i % 2)); then name=/dev/md/arr$i; else name=/dev/md$((i + 10)); fi
+		if ((i % 2)); then name=/dev/md/arr$i; else name=/dev/md$((i + 200)); fi
 		extra=()
 		((i % 3)) && extra+=(--assume-clean)
 		[ "$lvl" = 1 ] && ((i % 5 == 1)) && extra+=(--bitmap=internal)
@@ -398,6 +398,14 @@ scen_udev() {
 	udevadm settle -t 600
 	t1=$(date +%s)
 	note "udev re-attach of ${#LOOPS[@]} loops: settled in $((t1 - t0)) s; active $(active_count), md entries $(mdstat_count), expected $expect"
+	# 64-md-raid-assembly.rules only acts on "add" of bare disks, and a loop
+	# device gets its backing file in a "change"; replay "add" like coldplug
+	run "$MD" --stop --scan
+	t0=$(date +%s)
+	udevadm trigger --action=add --subsystem-match=block --sysname-match='loop*'
+	udevadm settle -t 600
+	t1=$(date +%s)
+	note "udevadm trigger --action=add: settled in $((t1 - t0)) s; active $(active_count), md entries $(mdstat_count), expected $expect"
 	cat /proc/mdstat > "$out/mdstat-after-udev"
 	journalctl -b --no-pager -o cat -t mdadm -t systemd-udevd 2> /dev/null | tail -200 > "$out/udev-journal"
 	run "$MD" --incremental --run --scan
