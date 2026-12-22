@@ -1,0 +1,143 @@
+name: mdadm A/B
+
+# Builds <repo>@<base> and <repo>@<head> on the same runner (plain, or ASan +
+# UBSan) and runs scripts/<script> as root once per side with MD=<that side's
+# mdadm>, MDMON next to it. The script prints its own table rows; the summary
+# collects them per side. Optionally also runs ./test --tests=<tests> of each
+# side's own tree with that side installed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/mdadm
+      base:
+        default: main
+      head:
+        required: true
+      script:
+        description: "script in scripts/, empty for only ./test"
+        default: ""
+      args:
+        default: ""
+      tests:
+        description: "optional ./test --tests= list run for each side"
+        default: ""
+      build:
+        description: "asan or plain"
+        default: asan
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          path: head
+          fetch-depth: 0
+      - name: Show commits
+        run: |
+          {
+            echo "base: $(git -C base log -1 --format='%H %s')"
+            echo "head: $(git -C head log -1 --format='%H %s')"
+            echo "kernel: $(uname -r)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install dependencies and md modules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make gcc libudev-dev bc > /dev/null
+          for m in raid0 raid1 raid10 raid456; do sudo modprobe $m 2>/dev/null || echo "no module $m"; done
+          sudo ln -sf /dev/null /etc/udev/rules.d/64-md-raid-assembly.rules
+          sudo udevadm control --reload
+      - name: Build both sides
+        run: |
+          sudo install -d -m 1777 /tmp/asan
+          cat > /tmp/san_opts.c <<'EOF'
+          const char *__asan_default_options(void) { return "log_path=/tmp/asan/asan:detect_leaks=0:abort_on_error=0"; }
+          const char *__ubsan_default_options(void) { return "log_path=/tmp/asan/ubsan:print_stacktrace=1"; }
+          EOF
+          gcc -c -o /tmp/san_opts.o /tmp/san_opts.c
+          for side in base head; do
+            if [ "${{ inputs.build }}" = asan ]; then
+              make -C $side -j$(nproc) BINDIR=/usr/sbin \
+                CXFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize=alignment" \
+                LDFLAGS="-pie -fsanitize=address,undefined /tmp/san_opts.o" > $side.make.log 2>&1 || { tail -40 $side.make.log; exit 1; }
+            else
+              make -C $side -j$(nproc) BINDIR=/usr/sbin > $side.make.log 2>&1 || { tail -40 $side.make.log; exit 1; }
+            fi
+            sudo install -d /opt/$side
+            sudo install -m 755 $side/mdadm $side/mdmon /opt/$side/
+          done
+          sudo make -C head/udev BINDIR=/usr/sbin install > /dev/null
+          sudo udevadm control --reload
+      - name: Run script on both sides
+        if: inputs.script != ''
+        env:
+          SCRIPT: ${{ inputs.script }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          for side in base head; do
+            echo "### $side" | tee -a "$GITHUB_STEP_SUMMARY"
+            # mdadm runs mdmon from BINDIR
+            sudo install -m 755 /opt/$side/mdadm /opt/$side/mdmon /usr/sbin/
+            sudo env SIDE=$side MD=/usr/sbin/mdadm bash lab/scripts/$SCRIPT $ARGS 2>&1 | tee $side.out
+            grep '^|' $side.out >> "$GITHUB_STEP_SUMMARY" || true
+            n=$(find /tmp/asan -type f | wc -l)
+            echo "sanitizer report files after $side: $n" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Run ./test on both sides
+        if: inputs.tests != ''
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          set +e
+          for side in base head; do
+            sudo install -m 755 /opt/$side/mdadm /opt/$side/mdmon /usr/sbin/
+            sed -i '/^targetdir=/s,/var/tmp,/mnt/tmp,' $side/test
+            sudo mkdir -p /mnt/tmp
+            ( cd $side && sudo timeout 20m ./test --skip-broken --first-free-loop --disable-integrity \
+                --disable-multipath --disable-linear --keep-going --tests=$TESTS ) > $side.test.out 2>&1
+            rc=$?
+            {
+              echo "### ./test on $side (rc=$rc)"
+              echo '```'
+              sed 's/\x1b\[[0-9;]*m//g' $side.test.out | grep -E 'succeeded|FAILED|Skipping|skipped' | head -40
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            sudo cp /mnt/tmp/log $side.test.log 2>/dev/null || true
+            sudo mdadm -Ss 2>/dev/null || true
+          done
+          sudo chmod a+r *.log 2>/dev/null || true
+      - name: Sanitizer reports
+        if: always()
+        run: |
+          {
+            echo '```'
+            grep -h -E 'ERROR: AddressSanitizer|runtime error|SUMMARY: ' /tmp/asan/* 2>/dev/null | sed 's/==[0-9]*==//' | sort | uniq -c | sort -rn | head -20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p upload && cp *.out *.log upload/ 2>/dev/null; cp -r /tmp/asan upload/ 2>/dev/null; sudo dmesg > upload/dmesg.txt; true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mdadm-ab
+          path: upload
