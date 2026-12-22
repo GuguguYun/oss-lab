@@ -1,0 +1,144 @@
+name: csharp-sdk test A/B
+
+# Runs the same csharp-sdk tests on a base and a head ref on the same runner.
+# The files named in test_files are taken from head and copied into base
+# before it is built, so a new regression test can be shown to fail on base
+# and pass on head. Each side runs `dotnet test --filter` `repeat` times; the
+# summary lists pass/fail counts and the failing tests per side.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo for head
+        default: GuguguYun/csharp-sdk
+      base_ref:
+        description: base commit (taken from modelcontextprotocol/csharp-sdk)
+        default: main
+      head_ref:
+        description: head branch or commit
+        required: true
+      test_files:
+        description: space-separated repo paths copied from head into base
+        default: ""
+      project:
+        description: test project
+        default: tests/ModelContextProtocol.Tests/ModelContextProtocol.Tests.csproj
+      filter:
+        description: dotnet test --filter expression
+        required: true
+      framework:
+        description: target framework
+        default: net10.0
+      configuration:
+        default: Debug
+      repeat:
+        description: runs per side
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  ab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: modelcontextprotocol/csharp-sdk
+          ref: ${{ inputs.base_ref }}
+          path: base
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+
+      - name: Copy tests into base
+        env:
+          FILES: ${{ inputs.test_files }}
+        run: |
+          {
+            echo "base \`$(git -C base rev-parse HEAD)\`, head \`$(git -C head rev-parse HEAD)\` (${{ inputs.repo }})"
+            echo
+            echo "filter \`${{ inputs.filter }}\`, ${{ inputs.framework }}, ${{ inputs.configuration }}, ${{ inputs.repeat }} runs per side"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          for f in $FILES; do
+            mkdir -p "base/$(dirname "$f")"
+            cp "head/$f" "base/$f"
+            echo "- copied \`$f\` from head into base" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Run
+        env:
+          PROJECT: ${{ inputs.project }}
+          FILTER: ${{ inputs.filter }}
+          TFM: ${{ inputs.framework }}
+          CONF: ${{ inputs.configuration }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          for side in base head; do
+            echo "::group::build $side"
+            if ! dotnet build "$side/$PROJECT" -c "$CONF" -f "$TFM" > "build-$side.log" 2>&1; then
+              tail -60 "build-$side.log"
+              echo "- **$side: build failed**" >> "$GITHUB_STEP_SUMMARY"
+              grep -E 'error' "build-$side.log" | sort -u | head -20 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+              echo "::endgroup::"
+              continue
+            fi
+            echo "::endgroup::"
+            pass=0; fail=0
+            for i in $(seq 1 "$REPEAT"); do
+              echo "::group::$side run $i"
+              mkdir -p "results/$side/$i"
+              if dotnet test "$side/$PROJECT" --no-build -c "$CONF" -f "$TFM" --filter "$FILTER" \
+                   --logger "trx;LogFileName=r.trx" --logger "console;verbosity=normal" \
+                   --results-directory "results/$side/$i" > "test-$side-$i.log" 2>&1; then
+                pass=$((pass+1))
+              else
+                fail=$((fail+1))
+              fi
+              tail -80 "test-$side-$i.log"
+              echo "::endgroup::"
+            done
+            echo "- **$side**: $pass passed runs, $fail failed runs" >> "$GITHUB_STEP_SUMMARY"
+            python3 - "$side" <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import glob, sys, collections, xml.etree.ElementTree as ET
+          side = sys.argv[1]
+          ns = "{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}"
+          outcomes = collections.defaultdict(collections.Counter)
+          msgs = {}
+          for f in glob.glob("results/%s/*/*.trx" % side):
+              for r in ET.parse(f).getroot().iter(ns + "UnitTestResult"):
+                  outcomes[r.get("testName")][r.get("outcome")] += 1
+                  m = r.find(ns + "Output/" + ns + "ErrorInfo/" + ns + "Message")
+                  if m is not None and r.get("outcome") == "Failed":
+                      msgs.setdefault(r.get("testName"), (m.text or "").strip().splitlines()[:3])
+          for name, c in sorted(outcomes.items()):
+              print("    - `%s`: %s" % (name, ", ".join("%s %d" % kv for kv in sorted(c.items()))))
+              for line in msgs.get(name, []):
+                  print("        > %s" % line[:300])
+          if not outcomes:
+              print("    - no test results")
+          EOF
+          done
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ab-logs
+          path: |
+            *.log
+            results

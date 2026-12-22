@@ -1,0 +1,192 @@
+name: csharp-sdk conformance
+
+# Runs every @modelcontextprotocol/conformance suite against the csharp-sdk
+# ConformanceServer / ConformanceClient (tests/ModelContextProtocol.Conformance*)
+# for any repo@ref and conformance version. Upstream only runs a hand-picked
+# scenario list from xunit (tests/ModelContextProtocol.AspNetCore.Tests/*Conformance*);
+# this runs the whole suites so that scenarios outside that list show up.
+# Every suite runs even when an earlier one fails; the summary lists each
+# suite's result and failing checks.
+#
+# The server is the same app the upstream fixture starts: the stateful
+# lifecycle at "/", the 2026-07-28 stateless lifecycle at "/stateless".
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: modelcontextprotocol/csharp-sdk
+      ref:
+        description: branch, tag or commit
+        default: main
+      conformance_version:
+        description: "@modelcontextprotocol/conformance version (upstream pins 0.2.0-alpha.12 in package.json; latest = newest)"
+        default: "latest"
+      framework:
+        description: target framework to run (net10.0 or net11.0)
+        default: net10.0
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CV: ${{ inputs.conformance_version }}
+      TFM: ${{ inputs.framework }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`, conformance \`$CV\`, \`$TFM\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Build conformance server
+        run: dotnet build tests/ModelContextProtocol.ConformanceServer/ModelContextProtocol.ConformanceServer.csproj -c Debug -f "$TFM"
+
+      - name: Start conformance server
+        run: |
+          dll=$(find artifacts/bin/ModelContextProtocol.ConformanceServer -path "*$TFM*" -name ModelContextProtocol.ConformanceServer.dll | head -1)
+          echo "server: $dll"
+          dotnet "$dll" --urls http://127.0.0.1:3001 > server.log 2>&1 &
+          echo $! > server.pid
+          for _ in $(seq 1 60); do
+            if curl -s -o /dev/null http://127.0.0.1:3001/; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "conformance server did not become ready" >&2
+          cat server.log
+          exit 1
+
+      - name: List scenarios
+        run: npx -y "@modelcontextprotocol/conformance@${CV}" list 2>&1 | tee scenarios.txt || true
+
+      - name: Run server suites
+        run: |
+          rc=0
+          run() {
+            name=$1; url=$2; shift 2
+            echo "::group::$name"
+            if npx -y "@modelcontextprotocol/conformance@${CV}" server --url "$url" "$@" -o "conformance-results/$name" > "$name.log" 2>&1; then
+              echo "- $name: pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              rc=1
+              echo "- $name: **FAIL**" >> "$GITHUB_STEP_SUMMARY"
+              grep -iE 'fail|✗|error' "$name.log" | head -40 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cat "$name.log"
+            echo "::endgroup::"
+          }
+          run 2025-11-25 http://127.0.0.1:3001/ --suite all --spec-version 2025-11-25
+          run 2026-07-28 http://127.0.0.1:3001/stateless --suite all --spec-version 2026-07-28
+          run pending http://127.0.0.1:3001/ --suite pending || true
+          run extensions http://127.0.0.1:3001/ --suite extensions || true
+          exit $rc
+
+      - name: Stop conformance server
+        if: always()
+        run: |
+          kill "$(cat server.pid)" 2>/dev/null || true
+          tail -300 server.log || true
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-server-results
+          path: |
+            conformance-results
+            *.log
+            scenarios.txt
+
+  client:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CV: ${{ inputs.conformance_version }}
+      TFM: ${{ inputs.framework }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Record tested commit
+        run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\`, conformance \`$CV\`, \`$TFM\`" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          REPO: ${{ inputs.repo }}
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            11.0.x
+            10.0.x
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Build conformance client
+        run: dotnet build tests/ModelContextProtocol.ConformanceClient/ModelContextProtocol.ConformanceClient.csproj -c Debug -f "$TFM"
+
+      - name: Client wrapper
+        # The client takes the scenario as its first argument; the runner
+        # passes it in MCP_CONFORMANCE_SCENARIO and appends the server URL.
+        run: |
+          exe=$(find artifacts/bin/ModelContextProtocol.ConformanceClient -path "*$TFM*" -name ModelContextProtocol.ConformanceClient -type f | head -1)
+          echo "client: $exe"
+          printf '#!/bin/sh\nexec "%s" "$MCP_CONFORMANCE_SCENARIO" "$@"\n' "$(pwd)/$exe" > conformance-client.sh
+          chmod +x conformance-client.sh
+          cat conformance-client.sh
+
+      - name: Run client suites
+        run: |
+          rc=0
+          run() {
+            name=$1; shift
+            echo "::group::$name"
+            if npx -y "@modelcontextprotocol/conformance@${CV}" client --command "$(pwd)/conformance-client.sh" "$@" -o "conformance-client-results/$name" > "client-$name.log" 2>&1; then
+              echo "- client $name: pass" >> "$GITHUB_STEP_SUMMARY"
+            else
+              rc=1
+              echo "- client $name: **FAIL**" >> "$GITHUB_STEP_SUMMARY"
+              grep -iE 'fail|✗|error' "client-$name.log" | head -40 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            cat "client-$name.log"
+            echo "::endgroup::"
+          }
+          run 2025-11-25 --suite all --spec-version 2025-11-25
+          run 2026-07-28 --suite all --spec-version 2026-07-28
+          run pending --suite pending || true
+          run extensions --suite extensions || true
+          exit $rc
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: conformance-client-results
+          path: |
+            conformance-client-results
+            client-*.log

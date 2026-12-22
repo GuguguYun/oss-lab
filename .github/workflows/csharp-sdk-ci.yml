@@ -1,0 +1,121 @@
+name: csharp-sdk CI
+
+# modelcontextprotocol/csharp-sdk .github/workflows/ci-build-test.yml (the
+# build job) run on demand for any repo@ref (fork workflows are not
+# triggered). Steps are copied as they are upstream; only the checkout takes
+# repo/ref, the os/configuration matrix is an input (upstream: ubuntu, windows,
+# macos x Debug, Release) and each job records the tested commit in the job
+# summary. The coverage upload job is left out (it needs upstream secrets).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: modelcontextprotocol/csharp-sdk
+      ref:
+        description: branch, tag or commit
+        default: main
+      os:
+        description: JSON list of runners
+        default: '["ubuntu-latest"]'
+      configuration:
+        description: JSON list of configurations
+        default: '["Debug", "Release"]'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+        configuration: ${{ fromJSON(inputs.configuration) }}
+      fail-fast: false
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+    - name: 📥 Clone the repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          fetch-depth: 0  # Shallow clones should be disabled for a better relevancy of analysis
+
+    - name: Record tested commit
+      shell: bash
+      run: echo "\`$REPO\` @ \`$(git rev-parse HEAD)\` (${{ matrix.os }}, ${{ matrix.configuration }})" >> "$GITHUB_STEP_SUMMARY"
+      env:
+        REPO: ${{ inputs.repo }}
+
+    - name: 🔧 Set up .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: |
+          11.0.x
+          10.0.x
+
+    - name: Log selected .NET SDK
+      run: dotnet --info
+
+    - name: 🔧 Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '22'
+
+    - name: 📦 Install pinned npm dependencies for tests
+      run: npm ci
+
+    - name: 🏗️ Build
+      run: make build CONFIGURATION=${{ matrix.configuration }}
+
+    - name: 🧪 Test
+      run: make test CONFIGURATION=${{ matrix.configuration }}
+
+    - name: 🧪 AOT Compatibility
+      if: matrix.configuration == 'Release'
+      run: make test-aot CONFIGURATION=${{ matrix.configuration }}
+
+    - name: 📦 Pack
+      if: matrix.configuration == 'Release'
+      run: make pack CONFIGURATION=${{ matrix.configuration }}
+
+    - name: 📚 Generate docs
+      run: make generate-docs CONFIGURATION=${{ matrix.configuration }}
+
+    - name: Summarize test results
+      if: always()
+      shell: bash
+      run: |
+        python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+        import glob, xml.etree.ElementTree as ET
+        ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+        rows = []
+        failed = []
+        for f in sorted(glob.glob("artifacts/testresults/**/*.trx", recursive=True)):
+            root = ET.parse(f).getroot()
+            c = root.find("t:ResultSummary/t:Counters", ns)
+            if c is None:
+                continue
+            rows.append((f.split("/")[-1], c.get("total"), c.get("passed"), c.get("failed"), c.get("notExecuted")))
+            for r in root.iter("{%s}UnitTestResult" % ns["t"]):
+                if r.get("outcome") == "Failed":
+                    failed.append((f.split("/")[-1], r.get("testName")))
+        print("\n| trx | total | passed | failed | not executed |\n|---|---:|---:|---:|---:|")
+        for r in rows:
+            print("| %s | %s | %s | %s | %s |" % r)
+        if failed:
+            print("\nFailed tests:\n")
+            for f, n in failed[:100]:
+                print("- `%s` (%s)" % (n, f))
+        EOF
+
+    - name: 📤 Upload test results artifact
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: testresults-${{ matrix.os }}-${{ matrix.configuration }}
+        path: artifacts/testresults/**
