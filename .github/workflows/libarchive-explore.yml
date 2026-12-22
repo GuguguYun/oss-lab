@@ -1,0 +1,80 @@
+name: libarchive explore
+
+# Builds <repo>@<ref> (ASan+UBSan with recovery, and plain) and compares both
+# with the distro's libarchive-tools on the same runner: archives in every
+# format and filter, archives from GNU tar/cpio/zip/7z/xorriso, archives read
+# back by those tools, and bsdtar/bsdcpio operations. See
+# scripts/libarchive/explore.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: libarchive/libarchive
+      ref:
+        default: master
+      scenarios:
+        default: ""
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang cmake libssl-dev libacl1-dev libbz2-dev liblzma-dev liblz4-dev libzstd-dev liblzo2-dev libxml2-dev zlib1g-dev libb2-dev \
+            libarchive-tools cpio zip unzip p7zip-full xorriso lzip lzop lrzip ncompress acl attr bc > /dev/null
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "ref: $(bsdtar --version)"
+            echo "runner: ${{ inputs.runner }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          cmake -S cur -B b-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_TEST=OFF -DENABLE_WERROR=OFF -DENABLE_LZO=ON \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fsanitize-recover=address,undefined -fno-omit-frame-pointer -O1 -g" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" > /dev/null
+          cmake --build b-asan -j"$(nproc)" > /dev/null
+          cmake -S cur -B b-cur -DCMAKE_BUILD_TYPE=RelWithDebInfo -DENABLE_TEST=OFF -DENABLE_WERROR=OFF -DENABLE_LZO=ON > /dev/null
+          cmake --build b-cur -j"$(nproc)" > /dev/null
+          mkdir -p ref-bin; for t in bsdtar bsdcpio bsdcat bsdunzip; do ln -sf "$(command -v $t || echo /bin/false)" ref-bin/$t; done
+          for d in b-asan/bin b-cur/bin ref-bin; do echo "$d: $($d/bsdtar --version)"; done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scenarios
+        run: |
+          chmod +x lab/scripts/libarchive/*.sh lab/scripts/rsync/*.py
+          sudo -E lab/scripts/libarchive/explore.sh cur-asan "$PWD/b-asan/bin" "$PWD/res/cur-asan" ${{ inputs.scenarios }}
+          sudo -E lab/scripts/libarchive/explore.sh cur "$PWD/b-cur/bin" "$PWD/res/cur" ${{ inputs.scenarios }}
+          sudo -E lab/scripts/libarchive/explore.sh ref "$PWD/ref-bin" "$PWD/res/ref" ${{ inputs.scenarios }}
+          sudo chown -R "$(id -u)" res
+          for l in cur-asan cur ref; do echo "### times $l"; cat res/$l/times.txt; done
+          python3 lab/scripts/rsync/compare.py res cur ref | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: always()
+        run: |
+          sudo chown -R "$(id -u)" res 2>/dev/null || true
+          tar czf libarchive-explore.tgz res 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: libarchive-explore
+          path: libarchive-explore.tgz
