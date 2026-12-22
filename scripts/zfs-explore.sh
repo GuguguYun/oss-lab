@@ -19,7 +19,9 @@ ROWS=$LOGDIR/rows.md
 FLAGS=$LOGDIR/flagged.md
 : > "$ROWS"; : > "$FLAGS"
 n=0
-export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:disable_coredump=1}
+# detect_odr_violation=1 as in ZTS (tests/zfs-tests/include/default.cfg.in):
+# zstream links libzfs and libzpool, which both carry module/zcommon
+export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0:abort_on_error=1:disable_coredump=1:detect_odr_violation=1}
 export UBSAN_OPTIONS=${UBSAN_OPTIONS:-print_stacktrace=1}
 SANRE='AddressSanitizer|LeakSanitizer|runtime error:|UndefinedBehaviorSanitizer|Assertion|ASSERT|VERIFY|panic|stack smashing|double free|corrupted|Segmentation|internal error|Aborted'
 

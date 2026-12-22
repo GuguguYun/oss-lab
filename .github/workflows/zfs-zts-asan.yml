@@ -81,7 +81,10 @@ jobs:
           leaks=0; ${{ inputs.leaks }} && leaks=1
           export ASAN_OPTIONS="log_path=/var/tmp/san/asan:log_exe_name=1:detect_leaks=$leaks"
           export UBSAN_OPTIONS="log_path=/var/tmp/san/ubsan:log_exe_name=1:print_stacktrace=1"
-          sudo -E /usr/share/zfs/zfs-tests.sh -h > /dev/null 2>&1 || true
+          # ZTS sets its own ASAN_OPTIONS (default.cfg): add the log path there
+          sudo sed -i 's|detect_leaks=false"|detect_leaks=false:log_path=/var/tmp/san/asan:log_exe_name=1"|' \
+            /usr/share/zfs/zfs-tests/include/default.cfg
+          grep -n 'ASAN_OPTIONS' /usr/share/zfs/zfs-tests/include/default.cfg
           /usr/share/zfs/zfs-tests.sh -vK -s 3GB -T "$TAGS" > zts.log 2>&1 || echo "zfs-tests.sh exit $?"
           tail -40 zts.log
       - name: Report

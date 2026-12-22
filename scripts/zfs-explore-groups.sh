@@ -71,11 +71,20 @@ g_snapshots() {
 	zfs create tp/s
 	say "create $N snapshots in batches of $B"
 	local t0=$SECONDS
+	# zfs snapshot takes one snapshot per file system: use a channel program
+	cat > "$W/snaps.lua" <<'LUA'
+argv = (...)["argv"]
+for i = tonumber(argv[2]), tonumber(argv[3]) do
+	local err = zfs.sync.snapshot(argv[1] .. "@s" .. i)
+	if err ~= 0 then
+		error("snapshot " .. i .. ": " .. err)
+	end
+end
+LUA
 	for b in $(seq 0 $((N / B - 1))); do
 		dd if=/dev/urandom of="$W/mnt/tp/s/file" bs=128k count=1 seek=$b conv=notrunc status=none
-		args=()
-		for i in $(seq $((b * B + 1)) $((b * B + B))); do args+=("tp/s@s$i"); done
-		zfs snapshot "${args[@]}" || { say "snapshot batch $b failed"; break; }
+		zfs program -t 100000000 -m 100000000 tp "$W/snaps.lua" tp/s $((b * B + 1)) $((b * B + B)) > /dev/null ||
+			{ say "snapshot batch $b failed"; break; }
 	done
 	say "created in $((SECONDS - t0)) s"
 	EXPECT=0 r "list -t snapshot" zfs list -t snapshot -r tp/s
@@ -333,10 +342,11 @@ g_import() {
 	EXPECT=0 r "status ro" zpool status ro1
 	j "get -j ro" zpool get -j all ro1
 	EXPECT=0 r "import -N -R" zpool import -N -R /altroot -d "$W/imp" p2
-	EXPECT=0 r "cachefile" zpool set cachefile="$W/cache" p2
+	EXPECT=0 r "cachefile" bash -c "for p in \$(zpool list -H -o name); do zpool set cachefile=$W/cache \$p; done"
+	cp "$W/cache" "$W/cache.saved"
 	zpool export -a
-	EXPECT=0 r "import -c cachefile" zpool import -c "$W/cache"
-	EXPECT=0 r "import -c -a" zpool import -c "$W/cache" -a
+	EXPECT=0 r "import -c cachefile" zpool import -c "$W/cache.saved"
+	EXPECT=0 r "import -c -a" zpool import -c "$W/cache.saved" -a
 	zpool export -a
 	EXPECT=0 r "zdb -e -C" zdb -e -p "$W/imp" -C p3
 	EXPECT=0 r "zdb -e" zdb -e -p "$W/imp" p3
