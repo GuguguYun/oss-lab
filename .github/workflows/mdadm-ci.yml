@@ -33,6 +33,9 @@ on:
       extras:
         description: "also run CodeQL and the sanitizer ./test job"
         default: "true"
+      checkpatch_only:
+        description: "true: run only the checkpatch job"
+        default: "false"
 
 permissions:
   contents: read
@@ -44,6 +47,7 @@ defaults:
 jobs:
   make:
     name: gcc-${{ matrix.gcc-version }}
+    if: inputs.checkpatch_only != 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -83,35 +87,35 @@ jobs:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           fetch-depth: 0
-      - name: Fetch checkpatch.pl
-        run: |
-          mkdir -p /tmp/cp
-          for f in checkpatch.pl spelling.txt const_structs.checkpatch; do
-            curl -fsSL -o /tmp/cp/$f https://raw.githubusercontent.com/torvalds/linux/master/scripts/$f
-          done
-          chmod +x /tmp/cp/checkpatch.pl
       - name: checkpatch every new commit
         env:
           BASE_REPO: ${{ inputs.base_repo }}
           BASE_REF: ${{ inputs.base_ref }}
+          # the image webispy/checkpatch-action (used by upstream review.yml)
+          # is built from; its checkpatch.pl knows --exclude
+          IMAGE: webispy/checkpatch@sha256:2f81922a25592cc0512a6b52a8dd69d49cc9e688bb24a3afdb341320ecff8749
         run: |
           mv .github/tools/.checkpatch.conf .
           git fetch -q "https://github.com/$BASE_REPO" "$BASE_REF"
           base=$(git merge-base FETCH_HEAD HEAD)
           echo "base $base, head $(git rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker pull -q "$IMAGE" > /dev/null
           rc=0
           for c in $(git rev-list --reverse --no-merges "$base"..HEAD); do
             echo "== $(git log -1 --format='%h %s' "$c")" | tee -a "$GITHUB_STEP_SUMMARY"
-            if ! git format-patch -1 --stdout "$c" | /tmp/cp/checkpatch.pl --spelling_file /tmp/cp/spelling.txt - > cp.out 2>&1; then
+            p=$(git format-patch -1 "$c")
+            if ! docker run --rm -v "$PWD:/w" -w /w --entrypoint checkpatch.pl "$IMAGE" --no-tree "$p" > cp.out 2>&1; then
               rc=1
             fi
             cat cp.out
-            tail -3 cp.out | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            grep -E '^(ERROR|WARNING|CHECK)|^total:' cp.out | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            rm -f "$p"
           done
           exit $rc
 
   test:
     name: ./test (${{ matrix.build }})
+    if: inputs.checkpatch_only != 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -231,7 +235,7 @@ jobs:
         run: /bin/false
 
   codeql:
-    if: inputs.extras == 'true'
+    if: inputs.extras == 'true' && inputs.checkpatch_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
