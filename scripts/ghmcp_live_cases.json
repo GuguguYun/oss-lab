@@ -1,0 +1,867 @@
+[
+ {
+  "tool": "get_me",
+  "args": {}
+ },
+ {
+  "tool": "get_commit",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "main"
+  }
+ },
+ {
+  "tool": "get_commit",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "d4f968c1",
+   "detail": "full_patch"
+  }
+ },
+ {
+  "tool": "get_commit",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "v2.4.1",
+   "detail": "none"
+  }
+ },
+ {
+  "tool": "list_commits",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_commits",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "v2.4.0",
+   "perPage": 3,
+   "page": 2
+  }
+ },
+ {
+  "tool": "list_commits",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "list_branches",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 5
+  }
+ },
+ {
+  "tool": "list_tags",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 5
+  }
+ },
+ {
+  "tool": "get_tag",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "tag": "v2.4.1"
+  }
+ },
+ {
+  "tool": "list_releases",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "get_latest_release",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "get_release_by_tag",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "tag": "v2.4.1"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "README.md"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "pkg/github"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "/"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "ref": "refs/tags/v2.4.1"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "ref": "v2.4.1"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "sha": "d4f968c1d28df1696e536d05adeca4b2870bdeaf"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "pkg/octicons/icons/repo-light.png"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "does-not-exist.md"
+  }
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "README.md",
+   "ref": "does-not-exist-branch"
+  }
+ },
+ {
+  "tool": "get_repository_tree",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "get_repository_tree",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "recursive": true,
+   "path_filter": "docs/"
+  }
+ },
+ {
+  "tool": "get_repository_tree",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "tree_sha": "v2.4.1"
+  }
+ },
+ {
+  "tool": "get_file_blame",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod"
+  }
+ },
+ {
+  "tool": "get_file_blame",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "ref": "v2.4.0"
+  }
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "state": "CLOSED",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "labels": [
+    "ai-generated"
+   ],
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "since": "2026-12-01T00:00:00Z",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "orderBy": "COMMENTS",
+   "direction": "DESC",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_comments",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_sub_issues",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_parent",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_labels",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get",
+   "issue_number": 4067
+  }
+ },
+ {
+  "tool": "issue_dependency_read_ff_issue_dependencies",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_blocked_by",
+   "issue_number": 4155
+  }
+ },
+ {
+  "tool": "search_issues",
+  "args": {
+   "query": "repo:github/github-mcp-server is:open label:ai-generated",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_issues",
+  "args": {
+   "query": "panic tool handler",
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_pull_requests",
+  "args": {
+   "query": "repo:github/github-mcp-server is:merged fix",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_code",
+  "args": {
+   "query": "repo:github/github-mcp-server NewToolFromHandler",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_commits",
+  "args": {
+   "query": "repo:github/github-mcp-server fix",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_repositories",
+  "args": {
+   "query": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "search_repositories",
+  "args": {
+   "query": "topic:mcp stars:>1000",
+   "minimal_output": false,
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "search_users",
+  "args": {
+   "query": "torvalds",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "search_orgs",
+  "args": {
+   "query": "github",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "list_pull_requests",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_pull_requests",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "state": "closed",
+   "sort": "updated",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_diff",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_status",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_files",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_commits",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_review_comments",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_reviews",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_comments",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_check_runs",
+   "pullNumber": 4067
+  }
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_files",
+   "pullNumber": 4171,
+   "perPage": 2,
+   "page": 2
+  }
+ },
+ {
+  "tool": "list_label",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "get_label",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "name": "ai-generated"
+  }
+ },
+ {
+  "tool": "get_label",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "name": "ai:bug-report-review:missing details"
+  }
+ },
+ {
+  "tool": "list_issue_types",
+  "args": {
+   "owner": "github"
+  }
+ },
+ {
+  "tool": "list_issue_fields",
+  "args": {
+   "owner": "github"
+  }
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflows"
+  }
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflow_runs",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflow_runs",
+   "resource_id": "go.yml",
+   "perPage": 2,
+   "workflow_runs_filter": {
+    "status": "completed"
+   }
+  }
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflow_jobs",
+   "resource_id": "50945316226"
+  }
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflow_run_artifacts",
+   "resource_id": "50958586196"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow",
+   "resource_id": "180741749"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow",
+   "resource_id": "go.yml"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow_run",
+   "resource_id": "50945316226"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow_run_usage",
+   "resource_id": "50945316226"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow_run_logs_url",
+   "resource_id": "50945316226"
+  }
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow_job",
+   "resource_id": "157271203272"
+  }
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "run_id": 50945316226,
+   "failed_only": true,
+   "return_content": true,
+   "tail_lines": 15
+  }
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "job_id": 157271203272,
+   "return_content": true,
+   "tail_lines": 5
+  }
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "job_id": 157271203272
+  }
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "github",
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "category": "announcements",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "list_discussion_categories",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "get_discussion",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "discussionNumber": 4182
+  }
+ },
+ {
+  "tool": "get_discussion_comments",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "discussionNumber": 1257,
+   "perPage": 3
+  }
+ },
+ {
+  "tool": "list_gists",
+  "args": {
+   "username": "octocat",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "get_gist",
+  "args": {
+   "gist_id": "784273277eebb617617f2a1017b448d3"
+  }
+ },
+ {
+  "tool": "list_global_security_advisories",
+  "args": {
+   "ecosystem": "npm"
+  }
+ },
+ {
+  "tool": "list_global_security_advisories",
+  "args": {
+   "ecosystem": "swift",
+   "severity": "high"
+  }
+ },
+ {
+  "tool": "get_global_security_advisory",
+  "args": {
+   "ghsaId": "GHSA-g2p2-75pc-2pm6"
+  }
+ },
+ {
+  "tool": "list_repository_security_advisories",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_org_repository_security_advisories",
+  "args": {
+   "org": "github"
+  }
+ },
+ {
+  "tool": "list_repository_collaborators",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_starred_repositories",
+  "args": {
+   "username": "torvalds",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "projects_list",
+  "args": {
+   "method": "list_projects",
+   "owner": "github",
+   "owner_type": "org",
+   "perPage": 2
+  }
+ },
+ {
+  "tool": "repository_ruleset_read",
+  "args": {
+   "level": "repository",
+   "method": "list",
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "repository_ruleset_read",
+  "args": {
+   "level": "repository",
+   "method": "get_rules_for_branch",
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "branch": "main"
+  }
+ },
+ {
+  "tool": "custom_properties_read",
+  "args": {
+   "level": "repository",
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "get_teams",
+  "args": {}
+ },
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "github",
+   "team_slug": "copilot"
+  }
+ },
+ {
+  "tool": "list_code_scanning_alerts",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_dependabot_alerts",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_secret_scanning_alerts",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_code_quality_findings",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_automations",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server"
+  }
+ },
+ {
+  "tool": "list_notifications",
+  "args": {}
+ }
+]

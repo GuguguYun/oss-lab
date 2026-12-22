@@ -1,0 +1,78 @@
+name: github-mcp-server live read-only calls
+
+# Builds github-mcp-server from repo@ref, starts it on stdio with --read-only
+# and calls the read-only tools listed in scripts/ghmcp_live_cases.json against
+# real public repositories, once per MCP protocol version. The token is this
+# workflow's GITHUB_TOKEN (contents: read), so user-only endpoints (get_me,
+# notifications, security alerts) are expected to fail. The summary lists every
+# call that did not succeed; the full results are uploaded as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: owner/repo
+        default: github/github-mcp-server
+      ref:
+        description: branch, tag or commit
+        default: main
+      cases:
+        description: cases file in this repo
+        default: scripts/ghmcp_live_cases.json
+      server_args:
+        description: extra server arguments
+        default: "--read-only --toolsets all"
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        protocol: ["2025-06-18", "2025-11-25", "2026-07-28"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: lab
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: src/ui/package.json
+      - name: Build UI
+        working-directory: src/ui
+        run: npm ci && npm run build
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+      - name: Build server
+        working-directory: src
+        run: go build -o "$RUNNER_TEMP/github-mcp-server" ./cmd/github-mcp-server
+      - name: Call tools
+        env:
+          GITHUB_PERSONAL_ACCESS_TOKEN: ${{ github.token }}
+          CASES: ${{ inputs.cases }}
+          SERVER_ARGS: ${{ inputs.server_args }}
+          PROTOCOL: ${{ matrix.protocol }}
+        run: |
+          {
+            echo "### \`${{ inputs.repo }}\` @ \`$(git -C src rev-parse HEAD)\`, server args \`$SERVER_ARGS\`"
+            # shellcheck disable=SC2086
+            python3 -I lab/scripts/ghmcp_live.py "$RUNNER_TEMP/github-mcp-server" "lab/$CASES" "$PROTOCOL" "$RUNNER_TEMP/results.jsonl" $SERVER_ARGS
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -40 "$RUNNER_TEMP/results.jsonl.stderr" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.protocol }}
+          path: |
+            ${{ runner.temp }}/results.jsonl
+            ${{ runner.temp }}/results.jsonl.stderr
+          if-no-files-found: ignore
