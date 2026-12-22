@@ -61,7 +61,7 @@ jobs:
             else
               (cd $s && ./configure --disable-md2man > /dev/null && make -j"$(nproc)" rsync > /dev/null)
             fi
-            $s/rsync --version | head -1
+            $s/rsync --version > /tmp/v-$s.txt; head -1 /tmp/v-$s.txt
           done
       - name: Run
         run: |
