@@ -23,6 +23,9 @@ on:
       tests:
         description: "optional ./test --tests= list run for each side"
         default: ""
+      loop:
+        description: ./test --loop count
+        default: "1"
       build:
         description: "asan or plain"
         default: asan
@@ -108,6 +111,7 @@ jobs:
         if: inputs.tests != ''
         env:
           TESTS: ${{ inputs.tests }}
+          LOOP: ${{ inputs.loop }}
         run: |
           set +e
           for side in base head; do
@@ -115,12 +119,13 @@ jobs:
             sed -i '/^targetdir=/s,/var/tmp,/mnt/tmp,' $side/test
             sudo mkdir -p /mnt/tmp
             ( cd $side && sudo timeout 20m ./test --skip-broken --first-free-loop --disable-integrity \
-                --disable-multipath --disable-linear --keep-going --tests=$TESTS ) > $side.test.out 2>&1
+                --disable-multipath --disable-linear --keep-going --loop=$LOOP --tests=$TESTS ) > $side.test.out 2>&1
             rc=$?
             {
               echo "### ./test on $side (rc=$rc)"
               echo '```'
               sed 's/\x1b\[[0-9;]*m//g' $side.test.out | grep -E 'succeeded|FAILED|Skipping|skipped' | head -40
+              echo "sanitizer report files so far: $(find /tmp/asan -type f | wc -l)"
               echo '```'
             } | tee -a "$GITHUB_STEP_SUMMARY"
             sudo cp /mnt/tmp/log $side.test.log 2>/dev/null || true
