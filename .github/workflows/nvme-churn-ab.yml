@@ -1,0 +1,91 @@
+name: nvme-cli churn A/B
+
+# Builds several refs of nvme-cli with ASan+UBSan on the same runner and
+# runs list -v, list, show-topology -o tabular and list-subsys of each in
+# turn while nvme-loop and nvme-tcp controllers of kernel nvmet subsystems
+# are connected and disconnected (scripts/nvme-churn-ab.sh). Each shard is
+# a separate runner with its own A/B.
+
+on:
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: space separated <name>=<owner/repo>@<ref>
+        default: >-
+          master=linux-nvme/nvme-cli@master
+          ctrl-gone=GuguguYun/nvme-cli@ctrl-gone
+          state-null=GuguguYun/nvme-cli@state-null
+          both=GuguguYun/nvme-cli@ctrl-gone-state-null-lab
+      seconds:
+        default: "1200"
+      lanes:
+        default: "3"
+      workers:
+        default: "2"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    name: "churn A/B (shard ${{ matrix.shard }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: lab
+      - name: checkout
+        env:
+          BUILDS: ${{ inputs.builds }}
+        run: |
+          for b in $BUILDS; do
+            name=${b%%=*} spec=${b#*=}
+            git clone -q "https://github.com/${spec%@*}.git" "src-$name"
+            git -C "src-$name" checkout -q "${spec#*@}"
+            echo "$name: $spec $(git -C "src-$name" log -1 --format='%H %s')" | tee -a /tmp/refs.txt
+          done
+      - name: deps
+        run: |
+          uname -a
+          nproc
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq meson ninja-build pkg-config \
+            libjson-c-dev libkeyutils-dev libssl-dev libnvme1 >/dev/null
+          sudo modprobe nvmet || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "linux-modules-extra-$(uname -r)" >/dev/null
+          mkdir -p /tmp/distro && cd /tmp/distro && apt-get download -q nvme-cli && dpkg-deb -x nvme-cli_*.deb root
+          /tmp/distro/root/usr/sbin/nvme version
+      - name: build (ASan+UBSan)
+        env:
+          BUILDS: ${{ inputs.builds }}
+        run: |
+          for b in $BUILDS; do
+            name=${b%%=*}
+            ( cd "src-$name"
+              meson setup b-asan --buildtype=debug -Db_sanitize=address,undefined --prefix=/usr \
+                --sysconfdir=/etc -Ddocs=false -Dpython=disabled -Dtests=false -Dexamples=false > /tmp/$name.log 2>&1 &&
+              ninja -C b-asan >> /tmp/$name.log 2>&1 || { tail -40 /tmp/$name.log; exit 1; }
+              ./b-asan/nvme version )
+          done
+      - name: run
+        env:
+          BUILDS: ${{ inputs.builds }}
+        run: |
+          args=()
+          for b in $BUILDS; do args+=("${b%%=*}=$PWD/src-${b%%=*}/b-asan/nvme"); done
+          sudo bash lab/scripts/nvme-churn-ab.sh ${{ inputs.seconds }} ${{ inputs.lanes }} ${{ inputs.workers }} \
+            /tmp/distro/root/usr/sbin/nvme "${args[@]}" | tee /tmp/ab.md
+          {
+            echo "### shard ${{ matrix.shard }}"
+            echo
+            sed 's/$/\n/' /tmp/refs.txt
+            cat /tmp/ab.md
+          } >> "$GITHUB_STEP_SUMMARY"
