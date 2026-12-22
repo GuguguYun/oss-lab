@@ -1,0 +1,136 @@
+name: zfs ZTS with ASan+UBSan userspace
+
+# Build <repo>@<ref> with --enable-asan --enable-ubsan (userspace) and
+# --enable-debug (module), load it on the runner and run ZTS tag groups.
+# Sanitizer reports are written to files and matched to the test that was
+# running at the time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: openzfs/zfs
+      ref:
+        default: master
+      groups:
+        description: "groups (name=tag,tag;...)"
+        default: >-
+          zfs1=zfs,zfs_bookmark,zfs_change-key,zfs_clone,zfs_copies,zfs_create,zfs_destroy,zfs_diff,zfs_get,zfs_ids_to_path,zfs_inherit,zfs_list,zfs_load-key;
+          zfs2=zfs_mount,zfs_program,zfs_promote,zfs_property,zfs_receive,zfs_rename,zfs_reservation,zfs_rewrite,zfs_rollback,zfs_send,zfs_set,zfs_share,zfs_snapshot,zfs_sysfs,zfs_unload-key,zfs_unmount,zfs_unshare,zfs_upgrade,zfs_wait;
+          zpool1=zpool,zpool_add,zpool_attach,zpool_clear,zpool_condense,zpool_create,zpool_destroy,zpool_detach,zpool_events,zpool_expand,zpool_export,zpool_get,zpool_history;
+          zpool2=zpool_import,zpool_initialize,zpool_iostat,zpool_labelclear,zpool_offline,zpool_online,zpool_prefetch,zpool_reguid,zpool_remove,zpool_reopen,zpool_replace,zpool_resilver,zpool_scrub,zpool_set,zpool_split,zpool_status,zpool_sync,zpool_upgrade,zpool_wait;
+          misc=cli_user,misc,json,zdb,zhack,zinject,zstream,libzfs,zpool_influxdb,pam,delegate,history,events,inheritance,pool_names,cachefile,inuse,channel_program,userquota,projectquota,longname;
+          send=rsend,redacted_send,send_xdr_encoding
+      leaks:
+        description: report leaks too
+        type: boolean
+        default: false
+
+jobs:
+  prep:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        env:
+          G: ${{ inputs.groups }}
+        run: |
+          echo "$G" | tr ';' '\n' | sed 's/^ *//;s/ *$//' | grep . |
+            jq -Rnc '[inputs | split("=") | {name: .[0], tags: .[1]}]' > m.json
+          cat m.json
+          echo "matrix=$(cat m.json)" >> "$GITHUB_OUTPUT"
+
+  zts:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prep.outputs.matrix) }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: zfs
+      - name: Install dependencies
+        run: |
+          sudo apt-get purge -y snapd google-chrome-stable firefox
+          ONLY_DEPS=1 zfs/.github/workflows/scripts/qemu-3-deps-vm.sh ubuntu24
+      - name: Build and load
+        run: |
+          cd zfs
+          git log -1 --format='tested: %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          sed -i '/DEBUG_CFLAGS="-Werror"/s/^/#/' config/zfs-build.m4
+          ./autogen.sh > ../autogen.log 2>&1 || { tail -50 ../autogen.log; exit 1; }
+          ./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var \
+            --enable-debug --enable-asan --enable-ubsan > ../configure.log 2>&1 || { tail -80 ../configure.log; exit 1; }
+          make -j"$(nproc)" > ../make.log 2>&1 || { grep -m20 -B2 -A5 'error' ../make.log; tail -50 ../make.log; exit 1; }
+          sudo make install > ../install.log 2>&1 || { tail -50 ../install.log; exit 1; }
+          sudo ldconfig; sudo depmod; sudo modprobe zfs; sudo udevadm control --reload
+          zfs version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: ZTS
+        env:
+          TAGS: ${{ matrix.tags }}
+        run: |
+          sudo mkdir -p /var/tmp/san && sudo chmod 1777 /var/tmp/san
+          leaks=0; ${{ inputs.leaks }} && leaks=1
+          export ASAN_OPTIONS="log_path=/var/tmp/san/asan:log_exe_name=1:detect_leaks=$leaks"
+          export UBSAN_OPTIONS="log_path=/var/tmp/san/ubsan:log_exe_name=1:print_stacktrace=1"
+          sudo -E /usr/share/zfs/zfs-tests.sh -h > /dev/null 2>&1 || true
+          /usr/share/zfs/zfs-tests.sh -vK -s 3GB -T "$TAGS" > zts.log 2>&1 || echo "zfs-tests.sh exit $?"
+          tail -40 zts.log
+      - name: Report
+        if: always()
+        run: |
+          res=$(ls -d /var/tmp/test_results/*/ 2>/dev/null | tail -1)
+          {
+            echo "### ${{ matrix.name }}"
+            echo
+            grep -E '^(PASS|FAIL|SKIP|KILLED|RERAN)' zts.log | head -10 || true
+            echo
+            echo "Not passing:"
+            echo '```'
+            grep -E '\[(FAIL|KILLED)\]' zts.log | head -60 || true
+            echo '```'
+            echo
+            echo "Sanitizer reports: $(ls /var/tmp/san | wc -l) files"
+          } > summary.md
+          sudo chmod -R a+r /var/tmp/san
+          mkdir -p san
+          # match each report to the test whose result directory is the newest
+          # one created before the report
+          for f in $(ls -tr /var/tmp/san); do
+            t=$(stat -c %Y "/var/tmp/san/$f")
+            test=$(find "$res" -mindepth 1 -maxdepth 4 -type d -not -newermt "@$t" -printf '%T@ %P\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2)
+            first=$(grep -m1 -E 'ERROR: |runtime error|SUMMARY' "/var/tmp/san/$f" | cut -c1-200)
+            frames=$(grep -E '^ +#[0-9]+ ' "/var/tmp/san/$f" | head -6 | sed 's/^ *//;s/ (\/.*//' | cut -c1-120 | paste -sd'|')
+            echo "$test	$f	$first	$frames" >> san/index.tsv
+            cp "/var/tmp/san/$f" san/
+          done
+          if [ -s san/index.tsv ]; then
+            {
+              echo
+              echo "| test | report | first line | top frames |"
+              echo "|---|---|---|---|"
+              awk -F'\t' '{ k = $3 FS $4; if (!(k in seen)) { seen[k] = 1; gsub(/\|/, "/", $4); printf "| %s | %s | %s | %s |\n", $1, $2, $3, $4 } }' san/index.tsv | head -80
+            } >> summary.md
+          fi
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          cp zts.log san/ 2>/dev/null || true
+          [ -n "$res" ] && sudo tar -C "$res" -czf zts-results.tgz . 2>/dev/null || true
+          sudo dmesg | tail -500 > dmesg.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zts-${{ matrix.name }}
+          path: |
+            summary.md
+            san/
+            zts-results.tgz
+            dmesg.txt
+          if-no-files-found: ignore
