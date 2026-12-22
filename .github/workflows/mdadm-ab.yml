@@ -130,6 +130,12 @@ jobs:
             } | tee -a "$GITHUB_STEP_SUMMARY"
             sudo cp /mnt/tmp/log $side.test.log 2>/dev/null || true
             sudo mdadm -Ss 2>/dev/null || true
+            # empty md devices left behind are not in /proc/mdstat, so -Ss
+            # misses them; remove them so the next side starts clean
+            for f in /sys/block/md*/md/array_state; do
+              [ "$(cat $f 2>/dev/null)" = clear ] && { echo "removing empty ${f%/md/array_state}"; echo clear | sudo tee $f > /dev/null; }
+            done
+            sleep 1
           done
           sudo chmod a+r *.log 2>/dev/null || true
       - name: Sanitizer reports
