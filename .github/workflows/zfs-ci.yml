@@ -156,6 +156,11 @@ jobs:
       timeout-minutes: 60
       run: |
         git log -1 --format='tested: %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+        # the upstream scripts sync and read the tree at $HOME/work/zfs/zfs
+        if [ "$GITHUB_WORKSPACE" != "$HOME/work/zfs/zfs" ]; then
+          mkdir -p "$HOME/work/zfs"
+          cp -a "$GITHUB_WORKSPACE" "$HOME/work/zfs/zfs"
+        fi
         .github/workflows/scripts/qemu-1-setup.sh
     - name: Start build machine
       timeout-minutes: ${{ matrix.os == 'freebsd16-0c' && 90 || startsWith(matrix.os, 'freebsd') && 45 || 20 }}
