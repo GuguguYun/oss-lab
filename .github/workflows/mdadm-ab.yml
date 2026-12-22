@@ -141,7 +141,7 @@ jobs:
             grep -h -E 'ERROR: AddressSanitizer|runtime error|SUMMARY: ' /tmp/asan/* 2>/dev/null | sed 's/==[0-9]*==//' | sort | uniq -c | sort -rn | head -20
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          mkdir -p upload && cp *.out *.log upload/ 2>/dev/null; cp -r /tmp/asan upload/ 2>/dev/null; sudo dmesg > upload/dmesg.txt; true
+          mkdir -p upload && cp *.out *.log upload/ 2>/dev/null; sudo cp -r /tmp/asan upload/ 2>/dev/null; sudo dmesg | sudo tee upload/dmesg.txt > /dev/null; sudo chmod -R a+rX upload; true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
