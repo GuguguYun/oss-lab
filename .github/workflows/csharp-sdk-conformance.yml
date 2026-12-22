@@ -64,9 +64,11 @@ jobs:
 
       - name: Start conformance server
         run: |
-          dll=$(find artifacts/bin/ModelContextProtocol.ConformanceServer -path "*$TFM*" -name ModelContextProtocol.ConformanceServer.dll | head -1)
+          dll=$(find "$(pwd)/artifacts/bin/ModelContextProtocol.ConformanceServer" -path "*$TFM*" -name ModelContextProtocol.ConformanceServer.dll | head -1)
           echo "server: $dll"
-          dotnet "$dll" --urls http://127.0.0.1:3001 > server.log 2>&1 &
+          # Run from the project directory so its appsettings.json (AllowedHosts) is loaded,
+          # as when the upstream fixture or `dotnet run` starts it.
+          (cd tests/ModelContextProtocol.ConformanceServer && exec dotnet "$dll" --urls http://127.0.0.1:3001) > server.log 2>&1 &
           echo $! > server.pid
           for _ in $(seq 1 60); do
             if curl -s -o /dev/null http://127.0.0.1:3001/; then
@@ -99,8 +101,9 @@ jobs:
           }
           run 2025-11-25 http://127.0.0.1:3001/ --suite all --spec-version 2025-11-25
           run 2026-07-28 http://127.0.0.1:3001/stateless --suite all --spec-version 2026-07-28
-          run pending http://127.0.0.1:3001/ --suite pending || true
-          run extensions http://127.0.0.1:3001/ --suite extensions || true
+          run pending-2025-11-25 http://127.0.0.1:3001/ --suite pending --spec-version 2025-11-25 || true
+          run pending-2026-07-28 http://127.0.0.1:3001/stateless --suite pending --spec-version 2026-07-28 || true
+          run extensions http://127.0.0.1:3001/stateless --suite extensions --spec-version 2026-07-28 || true
           exit $rc
 
       - name: Stop conformance server
