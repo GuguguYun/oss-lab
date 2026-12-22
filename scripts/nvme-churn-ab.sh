@@ -126,11 +126,15 @@ lane() {
 					timeout 60 "$bin" $cmd > "$d/out" 2> "$d/err"
 				rc=$?
 				kd=-
-				if ls "$d"/asan* "$d"/ubsan* > /dev/null 2>&1; then
+				if ls "$d" | grep -qE '^(asan|ubsan)\.'; then
 					kd=$(kind "$d" "$src")
 					f="$OUT/first/$name-${cmd// /_}-$kd"
 					[ -e "$f" ] || cat "$d"/asan* "$d"/ubsan* 2>/dev/null |
 						grep -E 'ERROR|SUMMARY|runtime error|^    #[0-9] ' | head -14 > "$f"
+				elif [ $rc != 0 ]; then
+					# an error without a sanitizer report: keep its message
+					f="$OUT/first/$name-${cmd// /_}-exit$rc"
+					[ -e "$f" ] || head -5 "$d/err" > "$f"
 				fi
 				nulls=$(grep -c '(null)' "$d/out")
 				printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$l" "$name" "$cmd" "$rc" "$kd" "$nulls" >> "$OUT/runs.tsv"
