@@ -104,6 +104,12 @@ async function runStdio() {
     await probe('completion unknown prompt', req(39, 'completion/complete', { ref: { type: 'ref/prompt', name: 'nope' }, argument: { name: 'name', value: 'a' } }), 'error -32602', s.byId(39));
     await probe('completion ok', req(40, 'completion/complete', { ref: { type: 'ref/prompt', name: 'greet' }, argument: { name: 'name', value: 'a' } }), 'result values [alice]', s.byId(40));
     await probe('completion bad ref type', req(41, 'completion/complete', { ref: { type: 'ref/nope', name: 'x' }, argument: { name: 'name', value: 'a' } }), 'error -32602', s.byId(41));
+    await probe('params null (ping)', '{"jsonrpc":"2.0","id":70,"method":"ping","params":null}', 'result {} (or -32602); a response either way', s.byId(70));
+    await probe('params null (tools/list)', '{"jsonrpc":"2.0","id":71,"method":"tools/list","params":null}', 'result (or -32602); a response either way', s.byId(71));
+    await probe('arguments null', '{"jsonrpc":"2.0","id":72,"method":"tools/call","params":{"name":"noargs","arguments":null}}', 'result (or -32602); a response either way', s.byId(72));
+    await probe('_meta null', '{"jsonrpc":"2.0","id":73,"method":"tools/list","params":{"_meta":null}}', 'result (or -32602); a response either way', s.byId(73));
+    await probe('cursor null', '{"jsonrpc":"2.0","id":74,"method":"tools/list","params":{"cursor":null}}', 'result (or -32602); a response either way', s.byId(74));
+    await probe('id 2^53+1', '{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}', 'result with the same id', () => true);
     await probe('progressToken object', req(42, 'tools/call', { name: 'noargs', arguments: {}, _meta: { progressToken: { a: 1 } } }), 'error -32602 (token is string|number)', s.byId(42));
     // response to a request the server never sent
     s.send({ jsonrpc: '2.0', id: 'srv-x', result: {} });
@@ -170,6 +176,8 @@ async function runHttp() {
     await post('unknown method', { jsonrpc: '2.0', id: 10, method: 'no/such' }, undefined, '200 with -32601 (or 404?)');
     await post('tools/call bad args', { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'add', arguments: { a: 'x', b: 1 } } }, undefined, '200 isError');
     await post('id null', '{"jsonrpc":"2.0","id":null,"method":"ping"}', undefined, '400 -32600');
+    await post('params null', '{"jsonrpc":"2.0","id":13,"method":"tools/list","params":null}', undefined, '200 result or 200 -32602');
+    await post('arguments null', '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"noargs","arguments":null}}', undefined, '200 result or -32602');
     await post('huge body 30MB', JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'ping', params: { _meta: { pad: 'x'.repeat(30 << 20) } } }), undefined, '413 or 400');
 }
 
