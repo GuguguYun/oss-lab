@@ -152,6 +152,10 @@ jobs:
           for f in work/log/*.err; do
             [ -s "$f" ] || continue
             { echo "== $f ($(wc -l < "$f") lines)"; head -40 "$f"; } >> samples/stderr.txt
+            # sanitizer reports can come after the first 40 lines
+            if grep -qE 'ERROR: (Address|Leak)Sanitizer|runtime error:' "$f"; then
+              { echo "== $f"; grep -m3 -A40 -E 'ERROR: (Address|Leak)Sanitizer|runtime error:' "$f"; } >> samples/sanitizer.txt
+            fi
           done
           if [ -f samples/stderr.txt ]; then
             head -c 2000000 samples/stderr.txt > samples/stderr-head.txt
@@ -173,6 +177,7 @@ jobs:
           path: |
             results.md
             samples/stderr-head.txt
+            samples/sanitizer.txt
 
   check:
     if: ${{ inputs.check }}
