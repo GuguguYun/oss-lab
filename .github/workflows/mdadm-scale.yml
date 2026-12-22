@@ -96,7 +96,7 @@ jobs:
           mkdir -p /tmp/deb && cd /tmp/deb
           apt-get download mdadm
           sudo dpkg-deb -x mdadm_*.deb /opt/distro
-          ref=$(find /opt/distro -name mdadm -type f -perm -u+x | head -1)
+          ref=$(find /opt/distro -path '*sbin/mdadm' -type f | head -1)
           echo "REF_MD=$ref" >> "$GITHUB_ENV"
           echo "Ubuntu mdadm: $(ls mdadm_*.deb) -> $($ref --version 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build and install mdadm under test
@@ -141,6 +141,7 @@ jobs:
         env:
           SCEN: ${{ matrix.scenario }}
         run: |
+          set +e +o pipefail
           o=/tmp/out/$SCEN
           sudo chmod -R a+rX /tmp/out /tmp/asan || true
           {
