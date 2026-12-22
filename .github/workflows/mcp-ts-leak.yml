@@ -1,0 +1,72 @@
+name: mcp typescript-sdk retained heap
+
+# Runs scripts/mcp-ts/leak.ts against <repo>@<ref>: N requests of each kind
+# over stdio (client heap and server heap after GC) and through
+# createMcpHandler in process. Growth with N = memory retained per request.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: modelcontextprotocol/typescript-sdk
+      ref:
+        default: main
+      stdio_kinds:
+        default: "ok progress iserror unknown abort timeout list ping"
+      http_kinds:
+        default: "ok iserror list"
+      checkpoints:
+        default: "0 2000 10000 30000"
+      era:
+        default: legacy
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  leak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: sdk
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          run_install: false
+          package_json_file: sdk/package.json
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Build
+        working-directory: sdk
+        run: |
+          echo "sdk: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pnpm install --frozen-lockfile > /dev/null
+          pnpm run build:all > /dev/null
+          cp ../lab/scripts/mcp-ts/probe-server.ts ../lab/scripts/mcp-ts/leak.ts examples/tools/
+      - name: stdio
+        working-directory: sdk/examples/tools
+        env:
+          ERA: ${{ inputs.era }}
+        run: |
+          for k in ${{ inputs.stdio_kinds }}; do
+            NODE_OPTIONS=--expose-gc timeout 900 ./node_modules/.bin/tsx leak.ts stdio $k ${{ inputs.checkpoints }} | tee -a "$GITHUB_STEP_SUMMARY" || echo "| $k | failed rc=$? |" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: http in process
+        working-directory: sdk/examples/tools
+        run: |
+          for k in ${{ inputs.http_kinds }}; do
+            NODE_OPTIONS=--expose-gc timeout 900 ./node_modules/.bin/tsx leak.ts http $k ${{ inputs.checkpoints }} | tee -a "$GITHUB_STEP_SUMMARY" || echo "| $k | failed rc=$? |" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done

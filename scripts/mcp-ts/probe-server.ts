@@ -46,6 +46,12 @@ function buildServer(): McpServer {
             return { content: [{ type: 'text', text: `done ${done} aborted=${ctx.mcpReq.signal.aborted}` }] };
         }
     );
+    server.registerTool('heap', { description: 'gc, then heapUsed', inputSchema: z.object({}) }, async () => {
+        const g = (globalThis as { gc?: () => void }).gc;
+        g?.();
+        g?.();
+        return { content: [{ type: 'text', text: String(process.memoryUsage().heapUsed) }] };
+    });
     server.registerResource('cfg', 'config://app', { mimeType: 'application/json' }, async uri => ({
         contents: [{ uri: uri.href, mimeType: 'application/json', text: '{}' }]
     }));
