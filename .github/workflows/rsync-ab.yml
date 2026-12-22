@@ -1,0 +1,75 @@
+name: rsync A/B
+
+# Builds <repo>@<base> and <repo>@<head> (plain, or ASan+UBSan) on the same
+# runner and runs scripts/rsync/<script> <runs> times per side with that
+# side's rsync (as root when root=true). The script prints table rows
+# (HDR=1 prints the header).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/rsync
+      base:
+        default: master
+      head:
+        required: true
+      script:
+        required: true
+      runs:
+        default: "3"
+      build:
+        description: plain or asan
+        default: plain
+      root:
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - name: Build both sides
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang acl libacl1-dev attr libattr1-dev liblz4-dev libzstd-dev libxxhash-dev libidn2-dev libssl-dev > /dev/null
+          for s in base head; do
+            echo "$s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "${{ inputs.build }}" = asan ]; then
+              (cd $s && CC=clang CFLAGS="-fsanitize=address,undefined -fsanitize-recover=address,undefined -fno-omit-frame-pointer -g -O1" LDFLAGS="-fsanitize=address,undefined" ./configure --disable-md2man > /dev/null && make -j"$(nproc)" rsync > /dev/null)
+            else
+              (cd $s && ./configure --disable-md2man > /dev/null && make -j"$(nproc)" rsync > /dev/null)
+            fi
+            $s/rsync --version | head -1
+          done
+      - name: Run
+        run: |
+          chmod +x lab/scripts/rsync/*.sh
+          HDR=1 lab/scripts/rsync/${{ inputs.script }} | tee -a "$GITHUB_STEP_SUMMARY"
+          SUDO=; [ "${{ inputs.root }}" = true ] && SUDO="sudo -E"
+          for i in $(seq ${{ inputs.runs }}); do
+            for s in base head; do
+              SIDE="$s#$i" LSH="$PWD/$s/support/lsh.sh" $SUDO lab/scripts/rsync/${{ inputs.script }} "$PWD/$s/rsync" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
