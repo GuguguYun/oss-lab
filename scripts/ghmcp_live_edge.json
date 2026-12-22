@@ -1,0 +1,558 @@
+[
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "github",
+   "team_slug": "definitely-not-a-team-xyz"
+  },
+  "note": "missing team"
+ },
+ {
+  "tool": "get_team_members",
+  "args": {
+   "org": "definitely-not-an-org-xyz-123",
+   "team_slug": "x"
+  },
+  "note": "missing org"
+ },
+ {
+  "tool": "get_discussion",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "discussionNumber": 999999
+  },
+  "note": "missing discussion"
+ },
+ {
+  "tool": "get_discussion",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "discussionNumber": 4155
+  },
+  "note": "issue number as discussion"
+ },
+ {
+  "tool": "get_discussion_comments",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "discussionNumber": 999999
+  },
+  "note": "missing discussion"
+ },
+ {
+  "tool": "list_discussion_categories",
+  "args": {
+   "owner": "torvalds",
+   "repo": "linux"
+  },
+  "note": "discussions disabled"
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "torvalds",
+   "repo": "linux",
+   "perPage": 2
+  },
+  "note": "discussions disabled"
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "category": "DIC_kwDOODGMVM4CrV61",
+   "perPage": 2
+  },
+  "note": "real category id"
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "orderBy": "CREATED_AT",
+   "direction": "ASC",
+   "perPage": 2
+  },
+  "note": "order asc"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get",
+   "issue_number": 999999
+  },
+  "note": "missing issue"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_comments",
+   "issue_number": 999999
+  },
+  "note": "missing issue"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_sub_issues",
+   "issue_number": 999999
+  },
+  "note": "missing issue"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_parent",
+   "issue_number": 999999
+  },
+  "note": "missing issue"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_labels",
+   "issue_number": 999999
+  },
+  "note": "missing issue"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_labels",
+   "issue_number": 4067
+  },
+  "note": "PR number"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_files",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_reviews",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_review_comments",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_comments",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_check_runs",
+   "pullNumber": 4155
+  },
+  "note": "issue number as PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_review_comments",
+   "pullNumber": 999999
+  },
+  "note": "missing PR"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_status",
+   "pullNumber": 999999
+  },
+  "note": "missing PR"
+ },
+ {
+  "tool": "get_commit",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "0000000000000000000000000000000000000000"
+  },
+  "note": "missing sha"
+ },
+ {
+  "tool": "list_commits",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "no-such-branch-xyz",
+   "perPage": 2
+  },
+  "note": "missing branch"
+ },
+ {
+  "tool": "list_commits",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "sha": "v0.1.0",
+   "perPage": 100,
+   "page": 1000
+  },
+  "note": "page past end"
+ },
+ {
+  "tool": "get_repository_tree",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "tree_sha": "no-such-ref-xyz"
+  },
+  "note": "missing ref"
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "pkg/github/"
+  },
+  "note": "trailing slash dir"
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "docs",
+   "ref": "v2.4.1"
+  },
+  "note": "dir at tag"
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "go.mod",
+   "ref": "d4f968c"
+  },
+  "note": "file at short sha"
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "path": "CLAUDE.md"
+  },
+  "note": "submodule-less symlink?"
+ },
+ {
+  "tool": "list_tags",
+  "args": {
+   "owner": "octocat",
+   "repo": "Spoon-Knife",
+   "perPage": 2
+  },
+  "note": "repo without tags"
+ },
+ {
+  "tool": "list_releases",
+  "args": {
+   "owner": "torvalds",
+   "repo": "linux",
+   "perPage": 2
+  },
+  "note": "repo without releases"
+ },
+ {
+  "tool": "get_latest_release",
+  "args": {
+   "owner": "torvalds",
+   "repo": "linux"
+  },
+  "note": "repo without releases"
+ },
+ {
+  "tool": "actions_get",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "get_workflow_run",
+   "resource_id": "1"
+  },
+  "note": "missing run"
+ },
+ {
+  "tool": "actions_list",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "method": "list_workflow_jobs",
+   "resource_id": "1"
+  },
+  "note": "missing run jobs"
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "job_id": 1
+  },
+  "note": "missing job"
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "run_id": 50958586196,
+   "failed_only": true
+  },
+  "note": "run with no failures"
+ },
+ {
+  "tool": "list_starred_repositories",
+  "args": {
+   "username": "definitely-not-a-user-xyz-123"
+  },
+  "note": "missing user"
+ },
+ {
+  "tool": "search_issues",
+  "args": {
+   "query": "zzqqxxnonexistenttermzzqq",
+   "owner": "github",
+   "repo": "github-mcp-server"
+  },
+  "note": "no results"
+ },
+ {
+  "tool": "search_code",
+  "args": {
+   "query": "zzqqxxnonexistenttermzzqq repo:github/github-mcp-server"
+  },
+  "note": "no results"
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "torvalds",
+   "repo": "linux",
+   "perPage": 2
+  },
+  "note": "issues disabled repo"
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "labels": [
+    "no-such-label-xyz"
+   ],
+   "perPage": 2
+  },
+  "note": "missing label"
+ },
+ {
+  "tool": "list_pull_requests",
+  "args": {
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "head": "github:main",
+   "state": "all",
+   "perPage": 2
+  },
+  "note": "head filter"
+ },
+ {
+  "tool": "list_branches",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "perPage": 2
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "get_file_contents",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "path": "go.mod"
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "list_issues",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "perPage": 2
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "issue_read",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "method": "get",
+   "issue_number": 4155
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "pull_request_read",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "method": "get",
+   "pullNumber": 4067
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "get_job_logs",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "job_id": 157271203272,
+   "return_content": true,
+   "tail_lines": 3
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "list_discussions",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "perPage": 2
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "get_label",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server",
+   "name": "bug"
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "get_repository_tree",
+  "args": {
+   "owner": "GitHub",
+   "repo": "GitHub-MCP-Server"
+  },
+  "note": "mixed case"
+ },
+ {
+  "tool": "get_global_security_advisory",
+  "args": {
+   "ghsaId": "GHSA-xxxx-xxxx-xxxx"
+  },
+  "note": "missing advisory"
+ },
+ {
+  "tool": "list_global_security_advisories",
+  "args": {
+   "ghsaId": "GHSA-g2p2-75pc-2pm6"
+  },
+  "note": "by ghsa"
+ },
+ {
+  "tool": "repository_ruleset_read",
+  "args": {
+   "level": "repository",
+   "method": "get",
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "ruleset_id": 1
+  },
+  "note": "missing ruleset"
+ },
+ {
+  "tool": "repository_ruleset_read",
+  "args": {
+   "level": "repository",
+   "method": "get",
+   "owner": "github",
+   "repo": "github-mcp-server",
+   "ruleset_id": 8039397
+  },
+  "note": "real ruleset"
+ },
+ {
+  "tool": "custom_properties_read",
+  "args": {
+   "level": "organization",
+   "org": "github"
+  },
+  "note": "org level"
+ },
+ {
+  "tool": "projects_get",
+  "args": {
+   "method": "get_project",
+   "owner": "github",
+   "owner_type": "org",
+   "project_number": 1
+  },
+  "note": "org project"
+ }
+]
