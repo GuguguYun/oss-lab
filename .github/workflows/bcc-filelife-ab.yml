@@ -1,0 +1,98 @@
+name: bcc filelife/filegone A/B
+
+# On one runner: builds libbpf-tools filelife from base and head, installs
+# libbcc + Python bindings from base (head only changes tools/*.py scripts),
+# then runs base and head filelife (libbpf-tools), filelife.py and filegone.py
+# while scripts/bcc/wl.py "lifecycle" creates, renames and deletes files with
+# known lifetimes. Also prints the kernel's vfs_* prototypes from BTF.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: iovisor/bcc
+      base_ref:
+        default: master
+      head_repo:
+        default: GuguguYun/bcc
+      head_ref:
+        required: true
+      rounds:
+        default: "3"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+          submodules: recursive
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          . /etc/os-release
+          if [ "$VERSION_ID" = 24.04 ]; then L=18; extra="libpolly-18-dev"; else L=14; extra=""; fi
+          sudo apt-get install -y -qq --no-install-recommends clang llvm libelf-dev zlib1g-dev zip bison build-essential cmake flex git libedit-dev \
+            libllvm$L llvm-$L-dev libclang-$L-dev python3 libfl-dev python3-setuptools liblzma-dev libdebuginfod-dev $extra python-is-python3 bc > /dev/null
+          [ -e /usr/include/asm ] || sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/asm
+          {
+            echo "runner: ${{ matrix.runner }}, kernel $(uname -r)"
+            echo "base: $(git -C base log -1 --format='%H %s')"
+            echo "head: $(git -C head log -1 --format='%H %s')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build libbpf-tools filelife (base, head)
+        run: |
+          set -e
+          for t in base head; do
+            make -C $t/libbpf-tools -j"$(nproc)" filelife > build-$t.log 2>&1 || { tail -40 build-$t.log; exit 1; }
+          done
+          ls -l base/libbpf-tools/filelife head/libbpf-tools/filelife
+      - name: Kernel prototypes (BTF)
+        run: |
+          sudo base/libbpf-tools/.output/bpftool/bootstrap/bpftool btf dump file /sys/kernel/btf/vmlinux > btf.txt
+          { echo '```'; python3 lab/scripts/bcc/btf-facts.py func:vfs_create func:vfs_unlink func:vfs_rmdir func:vfs_rename func:security_inode_create \
+              struct:renamedata struct:delegated_inode struct:mnt_idmap < btf.txt; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build and install libbcc (base)
+        run: |
+          set -e
+          cmake -S base -B build -DPYTHON_CMD=python3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr > cmake.log 2>&1 || { tail -50 cmake.log; exit 1; }
+          make -C build -j"$(nproc)" > build.log 2>&1 || { grep -n error build.log | head -40; exit 1; }
+          sudo make -C build install > install.log 2>&1
+          git -C head diff --stat "$(git -C base rev-parse HEAD)" -- src/ || true
+      - name: A/B
+        run: |
+          bash lab/scripts/bcc/ab-filelife.sh out ${{ inputs.rounds }} \
+            base-libbpf=$PWD/base/libbpf-tools/filelife head-libbpf=$PWD/head/libbpf-tools/filelife \
+            base-py-filelife="python3 $PWD/base/tools/filelife.py" head-py-filelife="python3 $PWD/head/tools/filelife.py" \
+            base-py-filegone="python3 $PWD/base/tools/filegone.py" head-py-filegone="python3 $PWD/head/tools/filegone.py"
+          { echo; echo "### ${{ matrix.runner }} ($(uname -r)), ${{ inputs.rounds }} rounds"; echo; python3 lab/scripts/bcc/ab-filelife.py out; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: filelife-ab-${{ matrix.runner }}
+          path: out

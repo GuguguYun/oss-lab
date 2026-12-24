@@ -361,6 +361,39 @@ def w_tls():
         truth("curl %s -> %s rc=%d" % (u, o, rc))
 
 
+def w_lifecycle():
+    """Files with known lifetimes, a rename and an rmdir (filelife / filegone)."""
+    def mk(name):
+        p = os.path.join(D, name)
+        with open(p, "w") as f:
+            f.write("x" * 100)
+        return p
+    for name, secs in [("life-a-500ms", 0.5), ("life-b-1500ms", 1.5), ("life-c-0ms", 0)]:
+        p = mk(name)
+        time.sleep(secs)
+        os.unlink(p)
+        truth("DELETE %s after %.1f s (open O_CREAT, unlink)" % (name, secs))
+    p = os.path.join(D, "life-d-mknod-300ms")
+    os.mknod(p, 0o644 | 0o100000)  # S_IFREG: vfs_create()
+    time.sleep(0.3)
+    os.unlink(p)
+    truth("DELETE life-d-mknod-300ms after 0.3 s (mknod S_IFREG, unlink)")
+    p = mk("life-e-old")
+    q = os.path.join(D, "life-e-new")
+    os.rename(p, q)
+    truth("RENAME life-e-old -> life-e-new")
+    os.unlink(q)
+    truth("DELETE life-e-new")
+    dd = os.path.join(D, "life-f-dir")
+    os.mkdir(dd)
+    os.rmdir(dd)
+    truth("RMDIR life-f-dir")
+    try:
+        os.unlink(os.path.join(D, "life-g-missing"))
+    except FileNotFoundError:
+        truth("failed unlink life-g-missing ENOENT (should not be reported)")
+
+
 def w_mix():
     w_exec(); w_open(); w_stat(); w_sync(); w_sleep()
 
