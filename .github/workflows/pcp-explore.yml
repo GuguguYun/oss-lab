@@ -77,9 +77,14 @@ jobs:
           {
             echo "### ${{ matrix.runner }} / ${{ matrix.ref }}: kernel $(uname -r) $(uname -m)"
             echo '```'
-            echo "metrics: $(wc -l < out/pmprobe.txt)  fetch errors: $(wc -l < out/pmprobe-errors.txt)"
-            cut -d' ' -f2- out/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
-            echo "pcp tools with errors:"; cat out/pcp-tool-errors.txt
+            if [ -f out/pmprobe.txt ]; then
+              echo "metrics: $(wc -l < out/pmprobe.txt)  fetch errors: $(wc -l < out/pmprobe-errors.txt)"
+              cut -d' ' -f2- out/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
+              echo "pcp tools with errors:"; cat out/pcp-tool-errors.txt
+            fi
+            for f in env.txt digest.txt native-ipcs-u.txt pcp-ipcs-u.txt native-ipcs-l.txt pcp-ipcs-l.txt pmdumplog.txt zeroconf-archive.txt; do
+              [ -f out/$f ] && { echo "--- $f"; cat out/$f; }
+            done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: pmcd/pmda logs
