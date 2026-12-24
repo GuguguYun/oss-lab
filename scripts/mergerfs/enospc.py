@@ -356,17 +356,33 @@ def main():
             files, extra = check(br, exp, uid)
             free = [os.statvfs(b).f_bavail * os.statvfs(b).f_frsize // MiB for b in br]
             rc = umount(p)
+        # what actually reached the disks, after mergerfs is gone
+        for fname, want in exp.items():
+            disk = []
+            for i, b in enumerate(br):
+                fp = os.path.join(b, fname)
+                if os.path.lexists(fp):
+                    with open(fp, "rb") as f:
+                        got = f.read()
+                    disk.append({"branch": i, "len": len(got), "ok": got == want})
+            files[fname]["disk"] = disk
         rec = {"label": label, "scenario": name, "secs": round(dt, 2), "errors": res.get("errors"),
                "exception": res.get("exception"), "notes": res.get("notes"),
                "files": files, "branch_extra": extra, "free_mib": free, "mergerfs_rc": rc}
-        rec["pass"] = (not res.get("exception") and not res.get("errors")
+        rec["disk_ok"] = all(len(f["disk"]) == 1 and f["disk"][0]["ok"] for f in files.values())
+        rec["pass"] = (not res.get("exception") and not res.get("errors") and rec["disk_ok"]
                        and all(f.get("ok") and len(f["branches"]) == 1 and f["uid_ok"] for f in files.values())
                        and not extra
                        and all(v is not False for k, v in (res.get("notes") or {}).items() if k.endswith("_ok")))
         with open(outp, "a") as f:
             f.write(json.dumps(rec) + "\n")
-        print("%-10s %-10s %s %s" % (label, name, "PASS" if rec["pass"] else "FAIL",
-                                      "" if rec["pass"] else json.dumps(rec)[:600]))
+        short = {k: rec[k] for k in ("errors", "exception", "notes")}
+        if short["errors"]:
+            short["errors"] = "%d x %s" % (len(short["errors"]), short["errors"][0])
+        short["files"] = {n: {k: v for k, v in f.items() if k in ("len", "ok", "branches", "disk")}
+                          for n, f in files.items()}
+        print("%-13s %-10s %s disk_ok=%s %s" % (label, name, "PASS" if rec["pass"] else "FAIL", rec["disk_ok"],
+                                              "" if rec["pass"] else json.dumps(short)[:700]))
     for b in ["%s/b%d" % (IMG, i) for i in (1, 2, 3)]:
         sh("umount", b, check=False)
 
