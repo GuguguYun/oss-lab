@@ -1,0 +1,46 @@
+name: gocryptfs CI (copy)
+
+# Copy of rfjakob/gocryptfs .github/workflows/ci.yml (Go oldstable/stable x
+# ubuntu-24.04 / ubuntu-24.04-arm, "make ci": build with and without OpenSSL,
+# test.bash, root tests, crossbuild, vendored rebuild), checking out any
+# <repo>@<ref>.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: rfjakob/gocryptfs
+      ref:
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        go:
+          - "oldstable"
+          - "stable"
+        os:
+          - "ubuntu-24.04"
+          - "ubuntu-24.04-arm"
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+        fetch-depth: 0 # Make "git describe" work
+    - run: git log -1 --format='checked out %H %s'
+    - name: Install Go ${{ matrix.go }}
+      uses: actions/setup-go@v6
+      with:
+        go-version: ${{ matrix.go }}
+    - run: ls -l /proc/self/fd
+    - run: sudo apt-get install -qq fuse3 libssl-dev
+    - run: echo -e 'user_allow_other\nmount_max = 10000' | sudo tee -a /etc/fuse.conf && cat /etc/fuse.conf
+    - run: ./build-without-openssl.bash
+    - run: make ci
