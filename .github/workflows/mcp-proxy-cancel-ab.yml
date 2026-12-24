@@ -1,0 +1,103 @@
+name: mcp-proxy cancel a/b
+
+# Same runner, mcp-proxy <base> and <head>. A real client (TypeScript SDK v1, battery.mjs cancel)
+# starts a 6 s tool call and cancels it after 0.8 s, <rounds> times, through each proxy mode:
+#   stdio -> proxy -> Streamable HTTP / SSE upstream (upstream.mjs http)
+#   Streamable HTTP / SSE -> proxy -> stdio upstream (upstream.mjs stdio)
+# Counted: calls the upstream tool saw aborted, and how long after the cancel.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: sparfenyuk/mcp-proxy
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/mcp-proxy
+      head:
+        required: true
+      rounds:
+        default: "5"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp ../lab/scripts/mcp-bridge/*.mjs .
+          for side in base head; do
+            python -m venv /tmp/$side && /tmp/$side/bin/pip install -q ../$side
+            echo "$side: $(git -C ../$side log -1 --format='%H %s'); mcp $(/tmp/$side/bin/pip show mcp | grep ^Version | cut -d' ' -f2)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "client: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        working-directory: h
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          nohup node upstream.mjs http 18080 > /tmp/upstream.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/stats >/dev/null && break; sleep 1; done
+          R=${{ inputs.rounds }}
+          {
+            echo; echo "| build | path | runs | upstream tool aborted | ms from cancel to abort | client saw |"
+            echo "|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          run() { # side label kind args...
+            local side=$1 label=$2; shift 2
+            local aborted=0 dts="" seen=""
+            for r in $(seq 1 $R); do
+              row=$(SCENARIOS=cancel timeout 120 node battery.mjs "$@" 2>/dev/null | grep '^| cancel' || true)
+              echo "$side $label: $row"
+              if echo "$row" | grep -q '"kind":"aborted"'; then
+                aborted=$((aborted+1))
+                dts="$dts $(echo "$row" | grep -o '"kind":"aborted"[^}]*"dt":[0-9]*' | grep -o '[0-9]*$' | awk '{print $1-800}')"
+              fi
+              seen=$(echo "$row" | cut -d'|' -f4 | grep -o 'client: [^;]*' | head -1)
+            done
+            echo "| $side | $label | $R | $aborted / $R | ${dts:- -} | $seen |" >> "$GITHUB_STEP_SUMMARY"
+          }
+          for side in base head; do
+            P=/tmp/$side/bin/mcp-proxy
+            run $side "stdio -> proxy -> Streamable HTTP upstream" stdio $P --transport streamablehttp http://127.0.0.1:18080/mcp
+            run $side "stdio -> proxy -> SSE upstream" stdio $P http://127.0.0.1:18080/sse
+            nohup $P --port 18101 --host 127.0.0.1 -- node $PWD/upstream.mjs stdio > /tmp/server-$side.log 2>&1 &
+            spid=$!
+            for i in $(seq 1 40); do ss -ltnH "sport = :18101" | grep -q . && break; sleep 1; done
+            run $side "Streamable HTTP -> proxy -> stdio upstream" http http://127.0.0.1:18101/mcp
+            run $side "SSE -> proxy -> stdio upstream" sse http://127.0.0.1:18101/sse
+            kill $spid; sleep 2; pkill -f 'upstream.mjs stdio' || true; sleep 1
+          done
+      - name: Logs
+        if: always()
+        run: tail -20 /tmp/upstream.log; for f in /tmp/server-*.log; do echo "== $f"; tail -20 $f; done; true
