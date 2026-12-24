@@ -1,0 +1,86 @@
+name: iperf3 explore
+
+# Builds <repo>@<ref> (ASan+UBSan and plain) and <old_ref> (plain), takes the
+# distro iperf3, and runs scripts/iperf/explore.py with each on loopback:
+# option matrix, killed / stopped clients, garbage and half-open control
+# connections, a busy server, netem loss and delay.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: esnet/iperf
+      ref:
+        default: master
+      old_ref:
+        default: "3.22.2"
+      scenarios:
+        default: ""
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=0
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+      - uses: actions/checkout@v5
+        with:
+          repository: esnet/iperf
+          ref: ${{ inputs.old_ref }}
+          path: old
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential clang libsctp-dev iperf3 iproute2 > /dev/null
+          sudo modprobe sctp || true
+          sudo modprobe sch_netem || sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)" > /dev/null && sudo modprobe sch_netem || true
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "old: $(git -C old log -1 --format='%H %s')"
+            echo "distro: $(iperf3 --version | head -1)"
+            echo "kernel: $(uname -r)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          cp -a cur cur-asan
+          (cd cur-asan && ./configure CC=clang CFLAGS="-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fsanitize-recover=address,undefined" LDFLAGS="-fsanitize=address,undefined" --disable-shared > /dev/null && make -j"$(nproc)" > /dev/null 2>&1) &
+          (cd cur && ./configure --disable-shared > /dev/null && make -j"$(nproc)" > /dev/null 2>&1) &
+          (cd old && ./configure --disable-shared > /dev/null && make -j"$(nproc)" > /dev/null 2>&1) &
+          wait
+          mkdir -p bin; cp cur-asan/src/iperf3 bin/asan; cp cur/src/iperf3 bin/master; cp old/src/iperf3 bin/old; cp "$(command -v iperf3)" bin/distro
+          for b in bin/*; do echo "$b: $($b --version | head -1)"; done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Scenarios
+        run: |
+          for l in asan master old distro; do
+            python3 lab/scripts/iperf/explore.py "$l" "$PWD/bin/$l" "$PWD/res/$l" ${{ inputs.scenarios }} > "res-$l.log" 2>&1 || true
+            tail -3 "res-$l.log"
+          done
+          python3 lab/scripts/iperf/compare.py res asan master old distro | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: always()
+        run: tar czf iperf-explore.tgz res res-*.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iperf-explore
+          path: iperf-explore.tgz
