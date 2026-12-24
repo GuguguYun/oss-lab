@@ -18,7 +18,8 @@ for r in $(seq 1 "$ROUNDS"); do
 	progs=$(sudo "$BPFTOOL" prog show -j | python3 -c '
 import json,sys
 for p in json.load(sys.stdin):
-    if any(x.get("comm") == "execsnoop" for x in p.get("pids", [])):
+    # the bootstrap bpftool has no "pids"; execsnoop's programs are tracepoint__syscalls__sys_*_exec*
+    if any(x.get("comm") == "execsnoop" for x in p.get("pids", [])) or p.get("name", "").startswith("tracepoint__sy"):
         print("%s run_cnt=%s misses=%s" % (p.get("name"), p.get("run_cnt","?"), p.get("recursion_misses",0)), end="; ")')
 	sudo pkill -INT -x execsnoop; wait
 	printf '%s\t%s\t%s\t%s\n' "$r" "$(grep -c 'probe-arg-' $o.out)" "$(wc -l < $o.out)" "$progs"
