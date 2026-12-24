@@ -1,0 +1,117 @@
+name: jq explore
+
+# Builds <repo>@<ref> twice (ASan+UBSan with recovery, and plain -O2) and
+# <old_ref> (plain), runs the ASan build's test suite, then runs the same
+# generated expressions (scripts/jq/gen.py) and command-line scenarios
+# (scripts/jq/cli.py) with all builds, the distro jq 1.7.1, gojq and jaq on
+# one runner, and lists sanitizer reports, crashes and differences.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: jqlang/jq
+      ref:
+        default: master
+      old_ref:
+        default: jq-1.8.2
+      runner:
+        default: ubuntu-24.04
+      skip_cli:
+        default: "no"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=0:abort_on_error=0
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          submodules: true
+      - uses: actions/checkout@v5
+        with:
+          repository: jqlang/jq
+          ref: ${{ inputs.old_ref }}
+          path: old
+          submodules: true
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq automake autoconf libtool clang bison flex jq > /dev/null
+          mkdir -p ref
+          cp "$(command -v jq)" ref/jq-171
+          gh release download -R itchyny/gojq --pattern '*linux_amd64.tar.gz' -D dl
+          tar xzf dl/*linux_amd64.tar.gz -C dl && cp dl/*/gojq ref/gojq
+          gh release download -R 01mf02/jaq --pattern 'jaq-x86_64-unknown-linux-gnu' -D dl || \
+            gh release download -R 01mf02/jaq --pattern 'jaq-x86_64-unknown-linux-musl' -D dl
+          cp dl/jaq-x86_64-unknown-linux-* ref/jaq && chmod +x ref/*
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "old: $(git -C old log -1 --format='%H %s')"
+            for b in ref/jq-171 ref/gojq ref/jaq; do echo "$b: $($b --version 2>&1 | head -1)"; done
+            echo "runner: ${{ inputs.runner }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          cp -a cur cur-asan
+          build() { # dir cc cflags
+            (cd "$1" && autoreconf -i > /dev/null 2>&1 && ./configure --disable-docs --disable-shared --with-oniguruma=builtin \
+              CC="$2" CFLAGS="$3" LDFLAGS="$4" > /dev/null && make -j"$(nproc)" > /dev/null 2>&1)
+          }
+          build cur-asan clang "-fsanitize=address,undefined -fsanitize-recover=address,undefined -fno-omit-frame-pointer -O1 -g" "-fsanitize=address,undefined" &
+          build cur gcc "-O2 -g" "" &
+          build old gcc "-O2 -g" "" &
+          wait
+          cp cur-asan/jq ref/jq-asan; cp cur/jq ref/jq-master; cp old/jq ref/jq-182
+          for b in ref/jq-asan ref/jq-master ref/jq-182; do echo "$b: $($b --version)"; done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test suite (ASan+UBSan build)
+        continue-on-error: true
+        run: |
+          cd cur-asan
+          make check -j"$(nproc)" > ../check.log 2>&1; rc=$?
+          echo "### make check with ASan+UBSan: rc=$rc" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^(PASS|FAIL|XFAIL|ERROR|SKIP):' ../check.log | sort | uniq -c | sort -rn | head -30 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -h -E 'runtime error:|ERROR: (Address|Leak)Sanitizer' tests/*.log test-suite.log 2>/dev/null | sed 's/0x[0-9a-f]*/X/g' | sort | uniq -c | sort -rn | head -30 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          mkdir -p ../res; cp test-suite.log tests/*.log ../res/ 2>/dev/null || true
+      - name: Differential expressions
+        run: |
+          mkdir -p res
+          python3 lab/scripts/jq/gen.py ref/jq-master > res/cases.json
+          for n in jq-asan jq-master jq-182 jq-171 gojq jaq; do
+            python3 lab/scripts/jq/run.py "$n" "ref/$n" res/cases.json "res/$n.jsonl" "$(nproc)" 30 &
+          done
+          wait
+          python3 lab/scripts/jq/compare.py res/cases.json res res/diff-details.txt > res/diff-summary.md
+          head -c 60000 res/diff-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Command-line scenarios
+        if: inputs.skip_cli != 'yes'
+        run: |
+          python3 lab/scripts/jq/cli.py "$PWD/w" res/cli-details.txt jq-master="$PWD/ref/jq-master" jq-182="$PWD/ref/jq-182" \
+            jq-171="$PWD/ref/jq-171" jq-asan="$PWD/ref/jq-asan" > res/cli-summary.md
+          head -c 60000 res/cli-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: always()
+        run: tar czf jq-explore.tgz res check.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jq-explore
+          path: jq-explore.tgz
