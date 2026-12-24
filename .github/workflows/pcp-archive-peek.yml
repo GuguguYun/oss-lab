@@ -39,10 +39,10 @@ jobs:
             git log -1 --format='checked out %H'
             for a in ${{ inputs.archives }}; do
               echo "=== $a"
-              pminfo -d -a $a ${{ inputs.metrics }} 2>&1
+              pminfo -d -a $a ${{ inputs.metrics }} 2>&1 || true
               for m in ${{ inputs.metrics }}; do
                 echo "--- $m (first and last samples)"
-                pmdumplog -a $a $m 2>&1 | grep -E "^[0-9:. ]+ +[0-9]+ metric|value" | head -4
+                pmdumplog -a $a $m 2>&1 | grep -E "^[0-9:. ]+ +[0-9]+ metric|value" | head -4  || true
                 pmdumplog -a $a $m 2>&1 | grep -E "value" | tail -1
               done
             done
