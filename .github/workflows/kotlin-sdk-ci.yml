@@ -1,0 +1,118 @@
+name: kotlin-sdk ci
+
+# Copy of modelcontextprotocol/kotlin-sdk .github/workflows/build.yml (Linux `build`, macOS
+# `iosSimulatorArm64Test`) for any repo@ref. `linux_tasks` / `macos_tasks` override the Gradle tasks
+# (e.g. a single test, or `updateKotlinAbi`); with `patch: true` the job uploads `git diff` as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/kotlin-sdk
+      ref:
+        required: true
+      linux_tasks:
+        description: "empty = skip the Linux job"
+        default: "build"
+      macos_tasks:
+        description: "empty = skip the macOS job"
+        default: "iosSimulatorArm64Test"
+      patch:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: 21
+  JAVA_DISTRIBUTION: temurin
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    name: Build (${{ matrix.job-name }})
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            job-name: "Linux Tests"
+            kind: linux
+            max-workers: 3
+          - os: macos-latest
+            job-name: "iOS Simulator tests"
+            kind: macos
+            max-workers: 2
+    steps:
+      - name: Pick tasks
+        id: pick
+        run: |
+          if [ "${{ matrix.kind }}" = linux ]; then t="${{ inputs.linux_tasks }}"; else t="${{ inputs.macos_tasks }}"; fi
+          echo "tasks=$t" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        if: ${{ steps.pick.outputs.tasks != '' }}
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Commit under test
+        if: ${{ steps.pick.outputs.tasks != '' }}
+        run: echo "${{ inputs.repo }} $(git log -1 --format='%H %s') — tasks: ${{ steps.pick.outputs.tasks }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-java@v5
+        if: ${{ steps.pick.outputs.tasks != '' }}
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+      - uses: actions/setup-node@v6
+        if: ${{ steps.pick.outputs.tasks != '' && matrix.kind == 'linux' }}
+        with:
+          node-version: '22'
+      - name: Set up Node Packages
+        if: ${{ steps.pick.outputs.tasks != '' && matrix.kind == 'linux' }}
+        working-directory: integration-test/src/jvmTest/typescript
+        run: npm ci
+      - uses: gradle/actions/setup-gradle@v4
+        if: ${{ steps.pick.outputs.tasks != '' }}
+        with:
+          add-job-summary: 'always'
+      - name: ${{ matrix.job-name }}
+        if: ${{ steps.pick.outputs.tasks != '' }}
+        run: ./gradlew ${{ steps.pick.outputs.tasks }} --max-workers ${{ matrix.max-workers }} --continue --rerun-tasks
+      - name: Patch
+        if: ${{ always() && inputs.patch && steps.pick.outputs.tasks != '' }}
+        run: |
+          git add -A && git diff --cached > changes-${{ matrix.kind }}.patch
+          echo '```diff' >> "$GITHUB_STEP_SUMMARY"; head -150 changes-${{ matrix.kind }}.patch >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.patch && steps.pick.outputs.tasks != '' }}
+        with:
+          name: patch-${{ matrix.kind }}
+          path: changes-${{ matrix.kind }}.patch
+      - name: Test results
+        if: ${{ always() && steps.pick.outputs.tasks != '' }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0; failed = []
+          for p in glob.glob('**/test-results/**/TEST-*.xml', recursive=True):
+              r = ET.parse(p).getroot()
+              t += int(r.get('tests', 0)); f += int(r.get('failures', 0)); e += int(r.get('errors', 0)); s += int(r.get('skipped', 0))
+              for c in r.iter('testcase'):
+                  for k in ('failure', 'error'):
+                      x = c.find(k)
+                      if x is not None:
+                          failed.append(f"{c.get('classname')} > {c.get('name')}: {(x.get('message') or '')[:300]}")
+          print(f"\n**tests {t}, failures {f}, errors {e}, skipped {s}**\n")
+          for x in failed[:40]:
+              print('- ' + x.replace('\n', ' '))
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && steps.pick.outputs.tasks != '' }}
+        with:
+          name: reports-${{ matrix.kind }}
+          path: |
+            **/build/reports/
+            **/build/test-results/
+          retention-days: 3
