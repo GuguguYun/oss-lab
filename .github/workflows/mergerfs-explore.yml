@@ -1,0 +1,137 @@
+name: mergerfs explore
+
+# Builds mergerfs <ref> and <base> (and an ASan+UBSan build of <ref>) on the
+# same runner and runs:
+#   - the upstream unit tests and tests/run-tests (root)
+#   - a differential test: the same seeded random file operations on ext4 and
+#     on a fresh mergerfs pool of 1-3 ext4 branches, every result and the
+#     whole tree compared after each step, for 12 option sets, with mergerfs
+#     as root / root+allow_other for an ordinary user / an ordinary user
+#     (scripts/mergerfs/diff.py)
+#   - real-world workloads on a 3-branch pool: fsx, fsstress, git, tar, rsync,
+#     SQLite, hard links and renames across directories
+#   - moveonenospc scenarios: writers overflow a nearly full branch while the
+#     pool has room (scripts/mergerfs/enospc.py)
+# on Ubuntu 22.04 (kernel 6.8), Ubuntu 24.04 (kernel 7.0) and Ubuntu 24.04 arm64.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: trapexit/mergerfs
+      ref:
+        default: master
+      base:
+        description: second version built on the same runner
+        default: 2.42.0
+      vers:
+        description: which builds get a job (ref base asan)
+        default: '["ref","base","asan"]'
+      seeds:
+        default: "4"
+      steps:
+        default: "250"
+      parts:
+        description: "suite diff scen enospc"
+        default: suite diff scen enospc
+      modes:
+        default: root rootother user
+      configs:
+        description: option sets for the differential test (empty = all)
+        default: ""
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        ver: ${{ fromJSON(inputs.vers) }}
+    name: ${{ matrix.runner }} ${{ matrix.ver }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: scripts/mergerfs/explore.sh deps
+      - name: Build
+        run: |
+          case "${{ matrix.ver }}" in
+            ref) scripts/mergerfs/explore.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" mfs RELEASE=1 ;;
+            base) scripts/mergerfs/explore.sh build "${{ inputs.repo }}" "${{ inputs.base }}" mfs RELEASE=1 ;;
+            asan) scripts/mergerfs/explore.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" mfs SANITIZE=1 ;;
+          esac | tee build.txt
+          {
+            echo "### ${{ matrix.runner }} / ${{ matrix.ver }}"
+            echo
+            echo '```'
+            cat build.txt
+            echo "kernel: $(uname -r)  arch: $(uname -m)  cpus: $(nproc)"
+            echo "fusermount3: $(fusermount3 -V)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upstream tests
+        if: contains(inputs.parts, 'suite')
+        run: |
+          timeout 40m scripts/mergerfs/explore.sh suite mfs out/suite 2>&1 | tee suite.txt
+          {
+            echo "#### upstream tests"
+            echo '```'
+            cat suite.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Differential test
+        if: contains(inputs.parts, 'diff')
+        run: |
+          for mode in ${{ inputs.modes }}; do
+            # shellcheck disable=SC2086
+            timeout 60m scripts/mergerfs/explore.sh diff /opt/mfs/mfs $mode ${{ inputs.seeds }} ${{ inputs.steps }} out/diff ${{ inputs.configs }} || true
+          done
+          sudo sh -c 'cp /tmp/mfsd/*.jsonl /tmp/mfsd/*.log* out/diff/' 2> /dev/null; sudo chown -R "$(id -u)" out
+          {
+            echo "#### differential test"
+            python3 scripts/mergerfs/diff.py summary out/diff/root.jsonl out/diff/rootother.jsonl out/diff/user.jsonl
+            echo '```'
+            grep -H -n -i -E "ERROR: AddressSanitizer|runtime error|LeakSanitizer|SUMMARY" out/diff/*.log* | cut -c1-300 | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Real-world workloads
+        if: contains(inputs.parts, 'scen')
+        run: |
+          timeout 60m scripts/mergerfs/explore.sh scen /opt/mfs/mfs out/scen 2>&1 | tee scen.txt
+          {
+            echo "#### real-world workloads"
+            echo '```'
+            cat scen.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: moveonenospc
+        if: contains(inputs.parts, 'enospc')
+        run: |
+          timeout 60m scripts/mergerfs/explore.sh enospc /opt/mfs/mfs out/enospc 2>&1 | tee enospc.txt
+          {
+            echo "#### moveonenospc"
+            echo '```'
+            cut -c1-900 enospc.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: dmesg
+        if: always()
+        run: sudo dmesg | tail -80 > dmesg.txt; grep -i -E "fuse|hung|BUG|warn|ext4" dmesg.txt | tail -20 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.runner }}-${{ matrix.ver }}
+          path: |
+            out/
+            dmesg.txt
+          if-no-files-found: ignore
