@@ -12,10 +12,10 @@ on:
       ref:
         required: true
       linux_tasks:
-        description: "empty = skip the Linux job"
+        description: "skip = skip the Linux job"
         default: "build"
       macos_tasks:
-        description: "empty = skip the macOS job"
+        description: "skip = skip the macOS job"
         default: "iosSimulatorArm64Test"
       patch:
         type: boolean
@@ -51,6 +51,7 @@ jobs:
         id: pick
         run: |
           if [ "${{ matrix.kind }}" = linux ]; then t="${{ inputs.linux_tasks }}"; else t="${{ inputs.macos_tasks }}"; fi
+          [ "$t" = skip ] && t=""
           echo "tasks=$t" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
         if: ${{ steps.pick.outputs.tasks != '' }}
@@ -94,7 +95,7 @@ jobs:
       - name: Test results
         if: ${{ always() && steps.pick.outputs.tasks != '' }}
         run: |
-          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
           import glob, xml.etree.ElementTree as ET
           t = f = e = s = 0; failed = []
           for p in glob.glob('**/test-results/**/TEST-*.xml', recursive=True):
