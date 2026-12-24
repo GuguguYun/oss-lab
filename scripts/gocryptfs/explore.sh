@@ -225,6 +225,22 @@ scen_user() {
 		echo "sqlite $jm on ext4:      $(tail -1 "$out/sqlite-$jm-ref.log")"
 	done
 
+	echo "### sparse files: cp (SEEK_DATA/SEEK_HOLE), tar --sparse, rsync --sparse"
+	python3 "$here/sparse.py" make $m/sp
+	python3 "$here/sparse.py" sums $m/sp > "$out/sp-orig.txt"
+	cp -r --sparse=always $m/sp /tmp/gcs/sp-cp-out
+	python3 "$here/sparse.py" sums /tmp/gcs/sp-cp-out > "$out/sp-cp-out.txt"
+	echo "cp gocryptfs -> ext4: $(diff -q "$out/sp-orig.txt" "$out/sp-cp-out.txt" > /dev/null && echo same || diff "$out/sp-orig.txt" "$out/sp-cp-out.txt")"
+	cp -r $m/sp $m/sp-cp-in
+	python3 "$here/sparse.py" sums $m/sp-cp-in > "$out/sp-cp-in.txt"
+	echo "cp gocryptfs -> gocryptfs: $(diff -q "$out/sp-orig.txt" "$out/sp-cp-in.txt" > /dev/null && echo same || diff "$out/sp-orig.txt" "$out/sp-cp-in.txt")"
+	(cd $m && tar --sparse -cf /tmp/gcs/sp.tar sp) && mkdir -p /tmp/gcs/sp-tar && tar -C /tmp/gcs/sp-tar -xf /tmp/gcs/sp.tar
+	python3 "$here/sparse.py" sums /tmp/gcs/sp-tar/sp > "$out/sp-tar.txt"
+	echo "tar --sparse from gocryptfs: $(diff -q "$out/sp-orig.txt" "$out/sp-tar.txt" > /dev/null && echo same || diff "$out/sp-orig.txt" "$out/sp-tar.txt")"
+	rsync -a --sparse $m/sp/ /tmp/gcs/sp-rs/
+	python3 "$here/sparse.py" sums /tmp/gcs/sp-rs > "$out/sp-rs.txt"
+	echo "rsync --sparse from gocryptfs: $(diff -q "$out/sp-orig.txt" "$out/sp-rs.txt" > /dev/null && echo same || diff "$out/sp-orig.txt" "$out/sp-rs.txt")"
+
 	gcumount self $m
 	echo "### gocryptfs -fsck"
 	"$bin" -fsck -q -passfile $PW $c > "$out/fsck.log" 2>&1

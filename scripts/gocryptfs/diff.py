@@ -136,6 +136,27 @@ def snapshot(root):
     return out, links
 
 
+def seek_violation(fd, wh, off, got):
+    """SEEK_DATA / SEEK_HOLE may report a hole as data, but must never skip
+    data or point past the end of the file (cp, tar --sparse and rsync rely
+    on it)."""
+    try:
+        size = os.fstat(fd).st_size
+        if got > size or got < off:
+            return "returned %d for offset %d, file size %d" % (got, off, size)
+        if wh == os.SEEK_DATA and got > off:
+            skipped = os.pread(fd, got - off, off)
+            if skipped.count(0) != len(skipped):
+                return "SEEK_DATA from %d skipped non-zero data before %d" % (off, got)
+        if wh == os.SEEK_HOLE and got < size:
+            b = os.pread(fd, 1, got)
+            if b not in (b"", b"\0"):
+                return "SEEK_HOLE from %d returned %d, which holds data" % (off, got)
+    except OSError as e:
+        return None if e.errno == errno.EBADF else "check failed: %s" % ename(e.errno)
+    return None
+
+
 class Seq:
     def __init__(self, ref, test, seed, root):
         self.roots = [ref, test]
@@ -304,7 +325,14 @@ class Seq:
             return op, [p], lambda s: call(lambda: sorted(os.listdir(self.P(s, p))))
         if op == "seek":
             wh, off = r.choice([os.SEEK_SET, os.SEEK_END, os.SEEK_DATA, os.SEEK_HOLE]), r.choice(OFFS)
-            return op, [slot, wh, off], fdop(lambda s, fd: call(os.lseek, fd, off, wh))
+
+            def f(s, fd):
+                res = call(os.lseek, fd, off, wh)
+                if res[0] != "ok" or wh not in (os.SEEK_DATA, os.SEEK_HOLE):
+                    return res
+                bad = seek_violation(fd, wh, off, res[1])
+                return ["bad", bad] if bad else res
+            return op, [slot, wh, off], fdop(f)
         if op == "tmpfile":
             d = r.choice(["", "a", "b"])
             ln = r.choice(LENS)
