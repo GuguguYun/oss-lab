@@ -1,0 +1,317 @@
+name: firejail CI
+
+# Copy of firejail's Build, Build Extra, Test, Check C (scan-build, cppcheck)
+# and Codespell workflows (.github/workflows in netblue30/firejail, Dec 2026),
+# for any repo@ref. Harden-runner and CodeQL are left out.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: netblue30/firejail
+      ref:
+        default: master
+
+permissions:
+  contents: read
+
+env:
+  SHELL: /bin/bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: configure
+        run: ./configure --prefix=/usr --enable-fatal-warnings --disable-apparmor --disable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+
+  build-gcc:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-16 libapparmor-dev libselinux1-dev
+      - name: configure
+        run: ./configure CC=gcc-16 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+
+  build-clang:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy libapparmor-dev libselinux1-dev
+      - name: configure
+        run: ./configure CC=clang-22 --prefix=/usr --enable-fatal-warnings --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+
+  testcompile:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy libapparmor-dev libselinux1-dev
+      - name: configure
+        run: ./configure --prefix=/usr --enable-fatal-warnings || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: ./testcompile.sh
+
+  test-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-14 libapparmor-dev libselinux1-dev expect xzdec bridge-utils bubblewrap
+      - name: configure
+        run: ./configure CC=gcc-14 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux --enable-chroot || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+      - run: make lab-setup
+      - run: make test-seccomp-extra
+      - run: make test-firecfg
+      - run: make test-capabilities
+      - run: make test-apparmor
+      - run: make test-appimage
+      - run: make test-chroot
+      - run: make test-fcopy
+
+  test-fs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-14 libapparmor-dev libselinux1-dev expect xzdec bridge-utils bubblewrap
+      - name: configure
+        run: ./configure CC=gcc-14 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+      - run: make lab-setup
+      - run: make test-private-etc
+      - run: make test-fs
+      - run: make test-filters
+
+  test-environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-14 libapparmor-dev libselinux1-dev expect xzdec bridge-utils bubblewrap
+      - name: configure
+        run: ./configure CC=gcc-14 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+      - run: make lab-setup
+      - run: make test-environment
+      - run: make test-profiles
+
+  test-utils:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-14 libapparmor-dev libselinux1-dev expect xzdec bridge-utils bubblewrap
+      - name: configure
+        run: ./configure CC=gcc-14 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+      - run: make lab-setup
+      - run: make test-utils
+
+  test-network:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy gcc-14 libapparmor-dev libselinux1-dev expect xzdec whois bubblewrap
+      - name: configure
+        run: ./configure CC=gcc-14 --prefix=/usr --enable-fatal-warnings --enable-analyzer --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: make -j "$(nproc)" -Orecurse
+      - run: sudo make install
+      - run: make installcheck
+      - run: make lab-setup
+      - run: make test-fnetfilter
+      - run: make test-fnettrace
+      - run: make test-network
+
+  scan-build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy clang-tools-22 libapparmor-dev libselinux1-dev
+      - name: configure
+        run: ./configure CC=clang-22 --prefix=/usr --enable-fatal-warnings --enable-apparmor --enable-selinux || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: scan-build-22 make -j "$(nproc)" -Orecurse
+
+  cppcheck:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy cppcheck
+      - name: configure
+        run: ./configure CPPCHECK="cppcheck -q -j '$(nproc)'" || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: cppcheck --version
+      - run: make cppcheck
+
+  codespell:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: checked out
+        run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: fix apt mirrors
+        run: ./ci/fix-apt-mirrors.sh
+      - name: update package information
+        run: sudo apt-get update -qy
+      - name: install dependencies
+        run: sudo apt-get install -qy codespell
+      - name: configure
+        run: ./configure || (cat config.log; exit 1)
+      - name: print env
+        run: make print-env
+      - run: codespell --version
+      - run: make codespell
