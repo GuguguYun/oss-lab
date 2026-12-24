@@ -66,7 +66,7 @@ jobs:
         run: |
           mkdir -p clients && cd clients
           npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1
-          cp ../lab/scripts/mcp-stdio-clients/ts-client.mjs .
+          cp ../lab/scripts/mcp-stdio-clients/ts-client.mjs ../lab/scripts/mcp-stdio-clients/py_client.py .
           python -m pip install -q mcp
           for c in go-sdk mcp-go; do
             mkdir -p $c && cp ../lab/scripts/mcp-stdio-clients/$c/main.go $c/
