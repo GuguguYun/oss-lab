@@ -165,7 +165,8 @@ scen() {
 	sudo rm -rf /tmp/gcs /tmp/gcr
 	sudo mkdir -p /tmp/gcs /tmp/gcr
 	sudo chown tester /tmp/gcs /tmp/gcr
-	tar -C / -cf /tmp/gcs/src.tar usr/include usr/share/doc 2> /dev/null
+	tar -C / -cf /tmp/gcs-src.tar usr/include usr/share/doc 2> /dev/null
+	sudo mv /tmp/gcs-src.tar /tmp/gcs/src.tar
 	sudo chmod 644 /tmp/gcs/src.tar
 	sudo -u tester bash $here/explore.sh scen_user "$bin" "$race" /tmp/gcs/out
 	mkdir -p "$out"
@@ -176,6 +177,7 @@ scen() {
 # runs as "tester"
 scen_user() {
 	local bin=$1 race=$2 out=$3 m=/tmp/gcs/m c=/tmp/gcs/c rc args jm
+	cd /tmp || return 1
 	mkdir -p "$out"
 	gcmount "$race" self $c $m "" "" "$out/gc-race.log" || return 1
 

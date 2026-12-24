@@ -345,7 +345,7 @@ class Seq:
                 fd = res[1]
                 try:
                     os.write(fd, dat)
-                    return call(os.link, "/proc/self/fd/%d" % fd, self.P(s, q), follow_symlinks=True)
+                    return call(lambda: os.link("/proc/self/fd/%d" % fd, self.P(s, q), follow_symlinks=True))
                 finally:
                     os.close(fd)
             return op, [d, q, ln], f

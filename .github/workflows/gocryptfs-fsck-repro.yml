@@ -1,0 +1,59 @@
+name: gocryptfs fsck repro
+
+# Fills a fresh gocryptfs made with <ref> using fsstress, then runs -fsck with
+# <ref> and <base> on the same CIPHERDIR and mounts it with both versions to
+# read every file (scripts/gocryptfs/fsck-repro.sh).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: rfjakob/gocryptfs
+      ref:
+        default: master
+      base:
+        default: v2.7.0
+      fsstress:
+        default: "-n 3000 -p 8 -s 11"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repro:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - run: scripts/gocryptfs/explore.sh deps
+      - name: Build
+        run: |
+          scripts/gocryptfs/explore.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" ref | tee build.txt
+          scripts/gocryptfs/explore.sh build "${{ inputs.repo }}" "${{ inputs.base }}" base | tee -a build.txt
+      - name: Repro
+        run: |
+          sudo mkdir -p /tmp/gcf /tmp/gcf-out && sudo chown tester /tmp/gcf /tmp/gcf-out
+          sudo -u tester bash /opt/gcscripts/fsck-repro.sh /opt/gc/ref /opt/gc/base /tmp/gcf-out ${{ inputs.fsstress }} 2>&1 | tee repro.txt
+          {
+            echo '```'
+            cat build.txt
+            echo "kernel: $(uname -r)"
+            cat repro.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p out && sudo cp -r /tmp/gcf-out/. out/ && sudo chown -R "$(id -u)" out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fsck-repro
+          path: out/
