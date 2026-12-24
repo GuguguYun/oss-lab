@@ -1,0 +1,122 @@
+name: gocryptfs explore
+
+# Builds gocryptfs <ref> and <base> (plus -race builds) on the same runner and
+# runs, as an ordinary user and as root:
+#   - a differential test: the same seeded random file operations on ext4 and
+#     on a fresh gocryptfs mount, every result and the whole tree compared after
+#     each step, for 13 init/mount option sets (scripts/gocryptfs/diff.py)
+#   - real-world workloads: fsx, fsstress against the -race build, git clone /
+#     fsck / gc, tar and rsync round trips, SQLite (WAL and rollback), -fsck,
+#     reverse mode plain -> cipher view -> rsync copy -> forward mount
+#   - pjdfstest on ext4 and on gocryptfs (root, -allow_other)
+# on Ubuntu 22.04 (kernel 6.8), Ubuntu 24.04 (kernel 7.0) and Ubuntu 24.04 arm64.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: rfjakob/gocryptfs
+      ref:
+        default: master
+      base:
+        description: second version built on the same runner
+        default: v2.7.0
+      seeds:
+        default: "8"
+      steps:
+        default: "250"
+      parts:
+        description: "diff scen pjd"
+        default: diff scen pjd
+      configs:
+        description: option sets for the differential test (empty = all)
+        default: ""
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        ver: [ref, base]
+    name: ${{ matrix.runner }} ${{ matrix.ver }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Dependencies
+        run: scripts/gocryptfs/explore.sh deps
+      - name: Build
+        run: |
+          ref=${{ matrix.ver == 'ref' && inputs.ref || inputs.base }}
+          scripts/gocryptfs/explore.sh build "${{ inputs.repo }}" "$ref" gc | tee build.txt
+          {
+            echo "### ${{ matrix.runner }} / ${{ matrix.ver }}"
+            echo
+            echo '```'
+            cat build.txt
+            echo "kernel: $(uname -r)  arch: $(uname -m)  cpus: $(nproc)"
+            echo "go: $(go version)"
+            echo "fusermount3: $(fusermount3 -V)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Differential test
+        if: contains(inputs.parts, 'diff')
+        run: |
+          for mode in user root rootother; do
+            cfgs="${{ inputs.configs }}"
+            seeds=${{ inputs.seeds }}
+            if [ "$mode" != user ] && [ -z "$cfgs" ]; then
+              cfgs="default plaintextnames longnamemax62 sharedstorage"
+            fi
+            # shellcheck disable=SC2086
+            timeout 50m scripts/gocryptfs/explore.sh diff /opt/gc/gc $mode $seeds ${{ inputs.steps }} out/diff $cfgs
+          done
+          {
+            echo "#### differential test"
+            python3 scripts/gocryptfs/diff.py summary out/diff/user.jsonl out/diff/root.jsonl out/diff/rootother.jsonl
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Real-world workloads
+        if: contains(inputs.parts, 'scen')
+        run: |
+          timeout 60m scripts/gocryptfs/explore.sh scen /opt/gc/gc /opt/gc/gc-race out/scen 2>&1 | tee scen.txt
+          {
+            echo "#### real-world workloads"
+            echo '```'
+            cat scen.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: pjdfstest
+        if: contains(inputs.parts, 'pjd')
+        run: |
+          timeout 40m scripts/gocryptfs/explore.sh pjd /opt/gc/gc out/pjd 2>&1 | tee pjd.txt
+          {
+            echo "#### pjdfstest"
+            echo '```'
+            cat pjd.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: dmesg
+        if: always()
+        run: sudo dmesg | tail -50 > dmesg.txt; grep -i -E "fuse|hung|BUG|warn" dmesg.txt | tail -20 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ matrix.runner }}-${{ matrix.ver }}
+          path: |
+            out/
+            dmesg.txt
+          if-no-files-found: ignore
