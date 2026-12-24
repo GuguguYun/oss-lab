@@ -57,15 +57,18 @@ jobs:
           cmake -S cur -B build -DPYTHON_CMD=python3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr > cmake.log 2>&1 || { tail -50 cmake.log; exit 1; }
           time make -C build -j"$(nproc)" > build.log 2>&1 || { grep -nE "error" build.log | head -40; exit 1; }
           sudo make -C build install > install.log 2>&1
-          python3 -c 'import bcc, sys; print(bcc.__file__)'
           ls /usr/share/bcc/tools | wc -l
+          # the tools must use the module and libbcc just built (the runner image may carry an older bcc module)
+          env PYTHONPATH=$PWD/build/src/python/bcc-python3 LD_LIBRARY_PATH=$PWD/build/src/cc python3 -c 'import bcc, bcc.exec; print(bcc.__file__)'
+          mkdir -p tools && for t in /usr/share/bcc/tools/*; do [ -f "$t" ] && [ -x "$t" ] || continue
+            printf '#!/bin/sh\nexec env PYTHONPATH=%s LD_LIBRARY_PATH=%s python3 %s "$@"\n' "$PWD/build/src/python/bcc-python3" "$PWD/build/src/cc" "$t" > tools/$(basename $t); chmod +x tools/$(basename $t); done
       - name: Prepare workload
         run: |
           sudo mkdir -p /tmp/bccw
           sudo env WL_DIR=/tmp/bccw timeout 30 python3 lab/scripts/bcc/wl.py leak
       - name: Explore
         run: |
-          CASES_FILE=$PWD/lab/scripts/bcc/cases-py.txt WARM=8 bash lab/scripts/bcc/explore.sh /usr/share/bcc/tools out "${{ inputs.cases }}"
+          CASES_FILE=$PWD/lab/scripts/bcc/cases-py.txt WARM=8 bash lab/scripts/bcc/explore.sh $PWD/tools out "${{ inputs.cases }}"
       - name: Summary
         if: always()
         run: |

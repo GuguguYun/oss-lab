@@ -83,13 +83,16 @@ jobs:
           cmake -S base -B build -DPYTHON_CMD=python3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr > cmake.log 2>&1 || { tail -50 cmake.log; exit 1; }
           make -C build -j"$(nproc)" > build.log 2>&1 || { grep -n error build.log | head -40; exit 1; }
           sudo make -C build install > install.log 2>&1
-          git -C head diff --stat "$(git -C base rev-parse HEAD)" -- src/ || true
+          # use the module and libbcc just built (the runner image may carry an older bcc module)
+          env PYTHONPATH=$PWD/build/src/python/bcc-python3 LD_LIBRARY_PATH=$PWD/build/src/cc python3 -c 'import bcc, bcc.exec; print(bcc.__file__)'
+          diff -ru base/src head/src > /dev/null && echo "src/ identical in base and head" || echo "src/ differs"
       - name: A/B
         run: |
+          PY="env PYTHONPATH=$PWD/build/src/python/bcc-python3 LD_LIBRARY_PATH=$PWD/build/src/cc python3"
           bash lab/scripts/bcc/ab-filelife.sh out ${{ inputs.rounds }} \
             base-libbpf=$PWD/base/libbpf-tools/filelife head-libbpf=$PWD/head/libbpf-tools/filelife \
-            base-py-filelife="python3 $PWD/base/tools/filelife.py" head-py-filelife="python3 $PWD/head/tools/filelife.py" \
-            base-py-filegone="python3 $PWD/base/tools/filegone.py" head-py-filegone="python3 $PWD/head/tools/filegone.py"
+            base-py-filelife="$PY $PWD/base/tools/filelife.py" head-py-filelife="$PY $PWD/head/tools/filelife.py" \
+            base-py-filegone="$PY $PWD/base/tools/filegone.py" head-py-filegone="$PY $PWD/head/tools/filegone.py"
           { echo; echo "### ${{ matrix.runner }} ($(uname -r)), ${{ inputs.rounds }} rounds"; echo; python3 lab/scripts/bcc/ab-filelife.py out; } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
