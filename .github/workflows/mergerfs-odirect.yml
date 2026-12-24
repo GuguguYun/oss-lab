@@ -1,0 +1,58 @@
+name: mergerfs O_DIRECT
+
+# O_DIRECT write / read through mergerfs, several versions on the same
+# runner, branches on the root fs, ext4 and xfs on loop devices, tmpfs
+# (scripts/mergerfs/odirect.sh). Also records the buffer addresses mergerfs
+# passes to pwrite64 / pread64 on the branch file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      builds:
+        description: "name=repo@ref ..."
+        default: "master=trapexit/mergerfs@master 2.42.0=trapexit/mergerfs@2.42.0 2.41.1=trapexit/mergerfs@2.41.1"
+      iterations:
+        default: "200"
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  odirect:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fuse3 strace xfsprogs python3 > /dev/null
+      - name: Build
+        run: |
+          names=""
+          for b in ${{ inputs.builds }}; do
+            name=${b%%=*}; spec=${b#*=}; repo=${spec%@*}; ref=${spec#*@}
+            scripts/mergerfs/explore.sh build "$repo" "$ref" "$name" | tee -a build.txt
+            names="$names $name"
+          done
+          echo "NAMES=$names" >> "$GITHUB_ENV"
+      - name: O_DIRECT
+        run: |
+          scripts/mergerfs/odirect.sh ${{ inputs.iterations }} $NAMES 2>&1 | tee odirect.txt
+          {
+            echo "### ${{ matrix.runner }} (kernel $(uname -r))"
+            echo '```'
+            cat build.txt odirect.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
