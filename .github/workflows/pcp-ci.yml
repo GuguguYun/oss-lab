@@ -81,8 +81,9 @@ jobs:
         run: |
           set -o pipefail
           build/ci/ci-run.py ${{ matrix.platform }} exec "sudo -i -u pcpqa ./check -TT ${{ inputs.tests }} 2>&1" | tee extra.log
-          { echo "### ${{ matrix.platform }}: ./check ${{ inputs.tests }}"; echo '```'; grep -E "^[0-9]+ |^Passed|^Failed|^Not run|^Ran:" extra.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          grep -q "^Passed all" extra.log
+          { echo "### ${{ matrix.platform }}: ./check ${{ inputs.tests }}"; echo '```'; grep -E "^[0-9]+|^Passed|^Failed|^Not run|^Ran:" extra.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # ./check ends with "Passed N tests" or "Failed N of M tests"
+          ! grep -q "^Failed" extra.log && grep -qE "^Passed [0-9]+ test" extra.log
 
       - name: Copy test results
         if: always() && steps.init_qa.outcome == 'success'
