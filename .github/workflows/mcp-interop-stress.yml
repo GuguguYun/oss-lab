@@ -84,12 +84,14 @@ jobs:
             MCP_PORT=$PORT nohup conformance-test/build/install/conformance-test/bin/conformance-test > /tmp/server.log 2>&1 &
           fi
           for i in $(seq 1 60); do
-            pid=$(ss -ltnpH "sport = :$PORT" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+            pid=$( (ss -ltnpH "sport = :$PORT" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2) || true)
             [ -n "$pid" ] && break; sleep 1
           done
           echo "MCP_URL=http://127.0.0.1:$PORT/mcp" >> "$GITHUB_ENV"
           echo "SERVER_PID=$pid" >> "$GITHUB_ENV"
           echo "server pid $pid on $PORT" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -n "$pid" ] || { cat /tmp/server.log; exit 1; }
+          sleep 2; head -5 /tmp/server.log
       - name: Stress
         working-directory: client
         env:
