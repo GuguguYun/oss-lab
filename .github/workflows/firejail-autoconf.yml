@@ -1,6 +1,7 @@
 name: firejail autoconf
 
-# Regenerates firejail's committed ./configure from configure.ac with autoconf
+# Regenerates firejail's committed ./configure from configure.ac with
+# `autoreconf -i --install` (as the note in configure.ac says)
 # on a runner (nothing is generated locally) and shows the diff against the
 # committed file. Run it on master first to check that the toolchain
 # reproduces the committed configure byte for byte.
@@ -27,13 +28,13 @@ jobs:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf pkgconf > /dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq autoconf automake pkgconf > /dev/null
           git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
           autoconf --version | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
           grep -m1 'serial' /usr/share/aclocal/pkg.m4 | tee -a "$GITHUB_STEP_SUMMARY"
           cp configure configure.committed
-          autoconf -f
-          rm -rf autom4te.cache
+          autoreconf -i --install
+          git status --short | tee -a "$GITHUB_STEP_SUMMARY"
           { echo '```diff'; diff -u configure.committed configure; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,90 @@
+name: firejail apparmor A/B
+
+# Installs firejail base and head one after the other on the same runner with
+# --enable-apparmor and checks configure, which AppArmor profile gets
+# installed, and whether a program under `firejail --apparmor` can create a
+# user namespace. See scripts/firejail/ab-apparmor.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: netblue30/firejail
+      base_ref:
+        default: master
+      head_repo:
+        default: GuguguYun/firejail
+      head_ref:
+        required: true
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-26.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc make pkg-config libapparmor-dev apparmor apparmor-utils bubblewrap python3 > /dev/null
+          {
+            echo "runner: ${{ matrix.runner }}, kernel $(uname -srm), $(. /etc/os-release; echo $PRETTY_NAME)"
+            echo "libapparmor: $(pkg-config --modversion libapparmor), apparmor_parser: $(apparmor_parser --version | head -1)"
+            echo "kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a), apparmor enabled: $(cat /sys/module/apparmor/parameters/enabled)"
+            echo "base: $(git -C base log -1 --format='%H %s')"
+            echo "head: $(git -C head log -1 --format='%H %s')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          git diff --no-index --stat base/configure.ac head/configure.ac || true
+          diff -u base/Makefile head/Makefile || true
+      - name: Can this apparmor_parser load the etc/apparmor/4 profile?
+        run: |
+          r=$(sudo apparmor_parser -Q -I /etc/apparmor.d base/etc/apparmor/4/firejail-default 2>&1 && echo ok)
+          echo "apparmor_parser -Q etc/apparmor/4/firejail-default: $(echo "$r" | head -2 | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        run: |
+          printf 'side\tcheck\tresult\n' > ab.tsv
+          bash lab/scripts/firejail/ab-apparmor.sh base "$PWD/base" "$PWD/ab.tsv"
+          bash lab/scripts/firejail/ab-apparmor.sh head "$PWD/head" "$PWD/ab.tsv"
+          python3 - ab.tsv >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys, collections
+          rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])][1:]
+          d = collections.OrderedDict()
+          for side, check, res in rows:
+              d.setdefault(check, {})[side] = res
+          print("\n| check | base | head |\n|---|---|---|")
+          for c, v in d.items():
+              print(f"| {c} | {v.get('base','-').replace('|','/')} | {v.get('head','-').replace('|','/')} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firejail-apparmor-ab-${{ matrix.runner }}
+          path: |
+            ab.tsv
+            *.log
+            *.err
