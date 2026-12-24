@@ -199,7 +199,7 @@ class Seq:
         if op == "creat":
             m = r.choice(MODES_FILE)
             return op, [p, oct(m)], lambda s: call(lambda: os.close(os.open(
-                self.P(s, p), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, m)) or 0)
+                self.P(s, p), os.O_CREAT | os.O_WRONLY | os.O_TRUNC | os.O_NONBLOCK, m)) or 0)
         if op == "open":
             fl = r.choice([os.O_RDONLY, os.O_WRONLY, os.O_RDWR]) | r.choice(
                 [0, os.O_CREAT, os.O_CREAT | os.O_EXCL, os.O_TRUNC, os.O_APPEND,
