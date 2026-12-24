@@ -1,0 +1,51 @@
+name: bcc execsnoop missed events
+
+# Does libbpf-tools execsnoop see the 25 execs of a known workload? Counts the
+# events it prints and its BPF programs' run_cnt / recursion_misses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: iovisor/bcc
+      ref:
+        default: master
+      rounds:
+        default: "5"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  miss:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          submodules: recursive
+      - name: Build
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang llvm libelf-dev zlib1g-dev > /dev/null
+          [ -e /usr/include/asm ] || sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/asm
+          make -C cur/libbpf-tools -j"$(nproc)" execsnoop > build.log 2>&1 || { tail -40 build.log; exit 1; }
+      - name: Run
+        run: |
+          { echo "### ${{ matrix.runner }} ($(uname -r)), $(nproc) CPUs"; echo; } >> "$GITHUB_STEP_SUMMARY"
+          bash lab/scripts/bcc/execsnoop-miss.sh $PWD/cur/libbpf-tools/execsnoop $PWD/cur/libbpf-tools/.output/bpftool/bootstrap/bpftool ${{ inputs.rounds }} | tee miss.tsv
+          { sed 's/\t/ | /g; s/^/| /; s/$/ |/' miss.tsv | sed '1a| --- | --- | --- | --- |'; } >> "$GITHUB_STEP_SUMMARY"
