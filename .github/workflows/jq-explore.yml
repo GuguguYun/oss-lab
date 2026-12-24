@@ -111,6 +111,9 @@ jobs:
           python3 lab/scripts/jq/cli.py "$PWD/w" res/cli-details.txt jq-master="$PWD/ref/jq-master" jq-182="$PWD/ref/jq-182" \
             jq-171="$PWD/ref/jq-171" jq-asan="$PWD/ref/jq-asan" > res/cli-summary.md
           head -c 60000 res/cli-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Kernel log
+        if: always()
+        run: sudo dmesg | tail -40 || true
       - name: Pack
         if: always()
         run: tar czf jq-explore.tgz res check.log 2>/dev/null || true
