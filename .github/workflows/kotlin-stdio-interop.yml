@@ -1,0 +1,104 @@
+name: kotlin stdio interop
+
+# A/B on one runner: the kotlin-sdk conformance server over stdio (overlays/kotlin-sdk/StdioProbeServer.kt),
+# built from <base> and from <head>, driven by four real MCP client SDKs (TypeScript v1, Python, Go SDK,
+# mcp-go) <rounds> times each, plus the raw lines the server writes to stdout for initialize + tools/list.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/kotlin-sdk
+      base:
+        required: true
+      head:
+        required: true
+      rounds:
+        default: "3"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build servers
+        run: |
+          for side in base head; do
+            (cd $side && cp ../lab/overlays/kotlin-sdk/StdioProbeServer.kt conformance-test/src/main/kotlin/io/modelcontextprotocol/kotlin/sdk/conformance/ \
+              && ./gradlew -q :conformance-test:installDist)
+            echo "$side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Build clients
+        run: |
+          mkdir -p clients && cd clients
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1
+          cp ../lab/scripts/mcp-stdio-clients/ts-client.mjs .
+          python -m pip install -q mcp
+          for c in go-sdk mcp-go; do
+            mkdir -p $c && cp ../lab/scripts/mcp-stdio-clients/$c/main.go $c/
+            (cd $c && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          done
+          {
+            echo "clients: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"),"
+            echo " python mcp $(python -c 'import importlib.metadata as m; print(m.version("mcp"))'),"
+            echo " $(cd go-sdk && go list -m github.com/modelcontextprotocol/go-sdk), $(cd mcp-go && go list -m github.com/mark3labs/mcp-go)"
+          } | tr -d '\n' | tee -a "$GITHUB_STEP_SUMMARY"; echo | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run
+        run: |
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}'
+          inited='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          list='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+          {
+            echo; echo "| build | client | round | result |"; echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for side in base head; do
+            server=("$JAVA_HOME/bin/java" -cp "$PWD/$side/conformance-test/build/install/conformance-test/lib/*" io.modelcontextprotocol.kotlin.sdk.conformance.StdioProbeServerKt)
+            for r in $(seq 1 ${{ inputs.rounds }}); do
+              out=$( (printf '%s\n%s\n%s\n' "$init" "$inited" "$list"; sleep 8) | timeout 30 "${server[@]}" 2>/dev/null || true)
+              total=$(printf '%s\n' "$out" | grep -c . || true)
+              bad=$(printf '%s\n' "$out" | grep . | grep -vc '^{' || true)
+              first=$(printf '%s\n' "$out" | head -1 | cut -c1-90)
+              echo "| $side | raw stdout | $r | $total lines, $bad not JSON-RPC; first: \`$first\` |" >> "$GITHUB_STEP_SUMMARY"
+            done
+            for r in $(seq 1 ${{ inputs.rounds }}); do
+              echo "| $side | TypeScript SDK | $r | $(cd clients && node ts-client.mjs "${server[@]}" 2>&1 | tail -1 | tr '|' '/') |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| $side | Python SDK | $r | $(cd clients && python py_client.py "${server[@]}" 2>&1 | tail -1 | tr '|' '/') |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| $side | Go SDK | $r | $(clients/go-sdk/client "${server[@]}" 2>&1 | tail -1 | tr '|' '/') |" >> "$GITHUB_STEP_SUMMARY"
+              echo "| $side | mcp-go | $r | $(clients/mcp-go/client "${server[@]}" 2>&1 | tail -1 | tr '|' '/') |" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          cat "$GITHUB_STEP_SUMMARY"
