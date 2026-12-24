@@ -107,6 +107,7 @@ jobs:
           UPSTREAM_ADMIN: http://127.0.0.1:18080
           SCENARIOS: ${{ inputs.scenarios }}
         run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           case "${{ inputs.bridge }}" in
             mcp-proxy) H=($BRIDGE_CLIENT --transport streamablehttp http://127.0.0.1:18080/mcp); S=($BRIDGE_CLIENT http://127.0.0.1:18080/sse) ;;
             mcp-remote) H=($BRIDGE_CLIENT http://127.0.0.1:18080/mcp --transport http-only); S=($BRIDGE_CLIENT http://127.0.0.1:18080/sse --transport sse-only) ;;
@@ -147,6 +148,7 @@ jobs:
         env:
           SCENARIOS: ${{ inputs.scenarios }}
         run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
           up="node $PWD/upstream.mjs stdio"
           start() { # port, args...
             local port=$1; shift
