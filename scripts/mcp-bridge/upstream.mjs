@@ -32,7 +32,7 @@ const txt = text => ({ content: [{ type: 'text', text }] });
 function buildServer(label) {
     const server = new McpServer({ name: 'bridge-upstream', version: '1.0.0' }, { capabilities: { logging: {} } });
     server.registerTool('test_simple_text', { description: 'simple text' }, async () => txt('This is a simple text response for testing.'));
-    server.registerTool('test_tool_with_progress', { description: 'progress 0/50/100' }, async (_a, extra) => {
+    server.registerTool('test_tool_with_progress', { description: 'progress 0/50/100' }, async extra => {
         const token = extra._meta?.progressToken;
         for (const p of [0, 50, 100]) {
             if (token !== undefined) await extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress: p, total: 100 } });
