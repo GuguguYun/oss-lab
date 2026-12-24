@@ -65,7 +65,7 @@ jobs:
           for t in base head; do
             make -C $t/libbpf-tools -j"$(nproc)" opensnoop > build-$t.log 2>&1 || { tail -40 build-$t.log; exit 1; }
           done
-          git -C head diff --stat "$(git -C base rev-parse HEAD)" -- libbpf-tools | tail -3
+          diff -u base/libbpf-tools/opensnoop.c head/libbpf-tools/opensnoop.c || true
       - name: A/B
         run: |
           bash lab/scripts/bcc/ab-opensnoop.sh out ${{ inputs.rounds }} base=$PWD/base/libbpf-tools/opensnoop head=$PWD/head/libbpf-tools/opensnoop | tee ab.tsv
