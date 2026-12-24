@@ -12,8 +12,8 @@
 set -u
 here=/opt/gcscripts
 PW=/tmp/gc-pw
-FSX=$(dpkg -L xfstests 2> /dev/null | grep -m1 '/fsx$')
-FSSTRESS=$(dpkg -L xfstests 2> /dev/null | grep -m1 '/fsstress$')
+FSX=/opt/xfstests/ltp/fsx
+FSSTRESS=/opt/xfstests/ltp/fsstress
 
 # label|init options|mount options
 CONFIGS=(
@@ -35,8 +35,9 @@ CONFIGS=(
 deps() {
 	sudo apt-get update -qq
 	sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-		fuse3 libssl-dev pkg-config git rsync sqlite3 xfstests attr acl \
-		autoconf automake libtool make gcc libacl1-dev > /tmp/apt.log 2>&1 ||
+		fuse3 libssl-dev pkg-config git rsync sqlite3 attr acl \
+		autoconf automake libtool libtool-bin make gcc libacl1-dev libaio-dev \
+		uuid-dev xfslibs-dev libgdbm-dev liburing-dev perl > /tmp/apt.log 2>&1 ||
 		{ tail -40 /tmp/apt.log; exit 1; }
 	echo 'user_allow_other' | sudo tee -a /etc/fuse.conf > /dev/null
 	id tester > /dev/null 2>&1 || sudo useradd -m tester
@@ -45,7 +46,13 @@ deps() {
 	sudo mkdir -p /opt/gcscripts
 	sudo cp "$(dirname "$(readlink -f "$0")")"/* /opt/gcscripts/
 	sudo chmod -R a+rX /opt/gcscripts
-	dpkg -L xfstests | grep -E '/(fsx|fsstress)$'
+	# fsx and fsstress from xfstests
+	sudo mkdir -p /opt/xfstests
+	sudo chown "$(id -u)" /opt/xfstests
+	git clone -q --depth 1 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git /opt/xfstests
+	make -C /opt/xfstests -j"$(nproc)" > /tmp/xfstests-make.log 2>&1 || { tail -40 /tmp/xfstests-make.log; exit 1; }
+	ls -l $FSX $FSSTRESS
+	sudo chmod -R a+rX /opt/xfstests
 }
 
 build() {
