@@ -45,7 +45,7 @@ python3 - <<'EOF'
 import json, random
 random.seed(1)
 rows = [{"id": i, "name": "n%d" % i, "tags": ["t%d" % (i % 7), "x"], "v": random.random(),
-         "nested": {"a": [i, i + 1], "b": None}} for i in range(200000)]
+         "nested": {"a": [i, i + 1], "b": None}} for i in range(100000)]
 json.dump(rows, open("big.json", "w"))
 with open("big.jsonl", "w") as f:
     for r in rows:
@@ -59,6 +59,11 @@ with open("lines.txt", "w") as f:
     for i in range(500000):
         f.write("line %d with some text, and commas\n" % i)
 open("longline.txt", "w").write("y" * 30000000 + "\n")
+with open("huge.json", "w") as f:
+    f.write("[")
+    for i in range(1500000):
+        f.write(("," if i else "") + json.dumps({"id": i, "s": "v%d" % i, "a": [i, {"b": i % 3}]}))
+    f.write("]")
 json.dump([str(i) for i in range(100000)], open("strs.json", "w"))
 json.dump([[i, i * 2] for i in range(100000)], open("pairs.json", "w"))
 EOF
@@ -210,6 +215,12 @@ big_getpath|$JQ -c '[paths] as $ps | [$ps[:10000][] as $p | getpath($p)] | lengt
 big_env|$JQ -nc '[range(100000) | $ENV.HOME] | length'
 big_format_sh|$JQ -r '[.[] | .name] | @sh' big.json | wc -c
 pipe_head|$JQ -c '.[]' big.json | head -1
+huge_stream|$JQ -cn --stream 'fromstream(1|truncate_stream(inputs))' huge.json | wc -l
+huge_stream_select|$JQ -c --stream 'select(length==2 and .[0][1]=="s") | .[1]' huge.json | wc -l
+huge_iter|$JQ -c '.[]' huge.json | wc -l
+huge_inputs_reduce|$JQ -c '.[]' huge.json | $JQ -n 'reduce inputs as $x (0; . + 1)'
+huge_slurp|$JQ -c '.[]' huge.json | $JQ -s 'length'
+huge_tostream|$JQ -c 'tostream' huge.json | wc -l
 pipe_head_nl|$JQ -cn 'range(100000000)' | head -2
 '''
 
@@ -217,17 +228,26 @@ pipe_head_nl|$JQ -cn 'range(100000000)' | head -2
 def run(binary, cmd, w, timeout=300):
     env = dict(os.environ, JQ=binary, W=w, TZ='UTC', LC_ALL='C.UTF-8')
     t0 = time.time()
+    tf = os.path.join(w, '.time')
     try:
-        p = subprocess.run(['bash', '-c', 'set -o pipefail; ' + cmd], cwd=w, env=env, capture_output=True,
-                           timeout=timeout)
+        os.unlink(tf)
+    except OSError:
+        pass
+    try:
+        p = subprocess.run(['/usr/bin/time', '-f', '%M', '-o', tf, 'bash', '-c', 'set -o pipefail; ' + cmd], cwd=w,
+                           env=env, capture_output=True, timeout=timeout)
         rc, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired as e:
         rc, out, err = 'timeout', e.stdout or b'', e.stderr or b''
     dt = time.time() - t0
+    try:
+        rss = int(open(tf).read().strip().split()[-1]) // 1024
+    except (OSError, ValueError, IndexError):
+        rss = -1
     errs = err.decode('utf-8', 'replace')
     san = any(k in errs for k in ('runtime error:', 'AddressSanitizer', 'LeakSanitizer'))
     return {'rc': rc, 'sha': hashlib.sha256(out).hexdigest()[:12], 'out': out[:600].decode('utf-8', 'replace'),
-            'err': errs[:600] if not san else errs[:8000], 'time': round(dt, 3), 'san': san}
+            'err': errs[:600] if not san else errs[:8000], 'time': round(dt, 3), 'rss': rss, 'san': san}
 
 
 def main():
@@ -240,6 +260,9 @@ def main():
     for name, b in impls:
         res[name] = {}
         for sid, cmd in scen:
+            if 'asan' in name and sid.startswith(('big_', 'huge_', 'stream_big', 'fromstream_big', 'raw_lines', 'raw_slurp_split', 'raw_longline', 'pipe_')):
+                res[name][sid] = {'rc': 'skip', 'sha': '', 'out': '', 'err': '', 'time': 0, 'rss': 0, 'san': False}
+                continue
             res[name][sid] = run(b, cmd, w)
         print('%s done' % name, file=sys.stderr)
     json.dump(res, open(det_path + '.json', 'w'), indent=1)
@@ -271,13 +294,14 @@ def main():
                 r = res[n][sid]
                 det.write('--- %s rc=%s t=%s\nOUT: %s\nERR: %s\n' % (n, r['rc'], r['time'], r['out'][:400],
                                                                      r['err'][:400]))
-    print('\n### times (s)\n')
+    print('\n### time (s) / max RSS (MB), scenarios over 0.5 s or 100 MB\n')
     print('| scenario | ' + ' | '.join(names) + ' |')
     print('|---|' + '---|' * len(names))
     for sid, _ in scen:
         ts = [res[n][sid]['time'] for n in names]
-        if max(ts) > 0.5:
-            print('| %s | ' % sid + ' | '.join(str(t) for t in ts) + ' |')
+        ms = [res[n][sid]['rss'] for n in names]
+        if max(ts) > 0.5 or max(ms) > 100:
+            print('| %s | ' % sid + ' | '.join('%s / %s' % (t, m) for t, m in zip(ts, ms)) + ' |')
     det.close()
 
 

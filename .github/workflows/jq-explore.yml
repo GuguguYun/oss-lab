@@ -17,8 +17,9 @@ on:
         default: jq-1.8.2
       runner:
         default: ubuntu-24.04
-      skip_cli:
-        default: "no"
+      mode:
+        description: "both, diff (expressions only) or cli (command-line scenarios only)"
+        default: both
 
 permissions:
   contents: read
@@ -54,7 +55,7 @@ jobs:
       - name: Dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq automake autoconf libtool clang bison flex jq > /dev/null
+          sudo apt-get install -y -qq automake autoconf libtool clang bison flex jq time > /dev/null
           mkdir -p ref
           cp "$(command -v jq)" ref/jq-171
           gh release download -R itchyny/gojq --pattern '*linux_amd64.tar.gz' -D dl
@@ -83,6 +84,7 @@ jobs:
           cp cur-asan/jq ref/jq-asan; cp cur/jq ref/jq-master; cp old/jq ref/jq-182
           for b in ref/jq-asan ref/jq-master ref/jq-182; do echo "$b: $($b --version)"; done | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Test suite (ASan+UBSan build)
+        if: inputs.mode != 'cli'
         continue-on-error: true
         run: |
           cd cur-asan
@@ -92,6 +94,7 @@ jobs:
           grep -h -E 'runtime error:|ERROR: (Address|Leak)Sanitizer' tests/*.log test-suite.log 2>/dev/null | sed 's/0x[0-9a-f]*/X/g' | sort | uniq -c | sort -rn | head -30 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
           mkdir -p ../res; cp test-suite.log tests/*.log ../res/ 2>/dev/null || true
       - name: Differential expressions
+        if: inputs.mode != 'cli'
         run: |
           mkdir -p res
           python3 lab/scripts/jq/gen.py ref/jq-master > res/cases.json
@@ -102,8 +105,9 @@ jobs:
           python3 lab/scripts/jq/compare.py res/cases.json res res/diff-details.txt > res/diff-summary.md
           head -c 60000 res/diff-summary.md >> "$GITHUB_STEP_SUMMARY"
       - name: Command-line scenarios
-        if: inputs.skip_cli != 'yes'
+        if: inputs.mode != 'diff'
         run: |
+          mkdir -p res
           python3 lab/scripts/jq/cli.py "$PWD/w" res/cli-details.txt jq-master="$PWD/ref/jq-master" jq-182="$PWD/ref/jq-182" \
             jq-171="$PWD/ref/jq-171" jq-asan="$PWD/ref/jq-asan" > res/cli-summary.md
           head -c 60000 res/cli-summary.md >> "$GITHUB_STEP_SUMMARY"
