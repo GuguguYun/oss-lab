@@ -1,0 +1,192 @@
+name: mcp bridge battery
+
+# Real MCP clients through an MCP bridge (mcp-proxy, mcp-remote, supergateway) to an upstream server
+# of the TypeScript SDK v1 (scripts/mcp-bridge/upstream.mjs).
+# client side: the bridge speaks stdio to the client and Streamable HTTP / SSE to the upstream:
+#   raw stdout lines, the raw JSON-RPC probe (scripts/mcp-ts/probe.mjs), four client SDKs, and
+#   scripts/mcp-bridge/battery.mjs (unicode, big messages, progress order, parallel calls, logs,
+#   list_changed, cancellation, sampling/elicitation, errors, upstream session reset, GET stream drop,
+#   client gone).
+# server side (mcp-proxy, supergateway): the bridge runs upstream.mjs over stdio and serves
+#   Streamable HTTP / SSE; battery.mjs over HTTP and SSE, then scripts/mcp-interop/stress.mjs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bridge:
+        description: "mcp-proxy | mcp-remote | supergateway"
+        required: true
+      repo:
+        required: true
+      ref:
+        default: main
+      sides:
+        description: "client,server"
+        default: "client,server"
+      scenarios:
+        description: "battery scenarios, comma list, empty = all"
+        default: ""
+      server_args:
+        description: "extra bridge args on the server side"
+        default: ""
+      stress:
+        default: "1"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  battery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: bridge
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Harness and clients
+        run: |
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp ../lab/scripts/mcp-bridge/*.mjs ../lab/scripts/mcp-interop/stress.mjs ../lab/scripts/mcp-ts/probe.mjs ../lab/scripts/mcp-stdio-clients/ts-client.mjs ../lab/scripts/mcp-stdio-clients/py_client.py .
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q mcp
+          for c in go-sdk mcp-go; do
+            mkdir -p $c && cp ../lab/scripts/mcp-stdio-clients/$c/main.go $c/
+            (cd $c && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          done
+          {
+            echo "bridge: ${{ inputs.bridge }} ${{ inputs.repo }} $(git -C ../bridge log -1 --format='%H %s')"
+            echo
+            echo "harness: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"), python mcp $(/tmp/pyc/bin/python -c 'import importlib.metadata as m; print(m.version("mcp"))'), $(cd go-sdk && go list -m github.com/modelcontextprotocol/go-sdk), $(cd mcp-go && go list -m github.com/mark3labs/mcp-go)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build bridge
+        working-directory: bridge
+        run: |
+          case "${{ inputs.bridge }}" in
+            mcp-proxy)
+              python -m venv /tmp/mp && /tmp/mp/bin/pip install -q .
+              echo "BRIDGE_CLIENT=/tmp/mp/bin/mcp-proxy" >> "$GITHUB_ENV"
+              echo "bridge: mcp-proxy $(/tmp/mp/bin/pip show mcp-proxy | grep ^Version), mcp $(/tmp/mp/bin/pip show mcp | grep ^Version)" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            mcp-remote)
+              corepack enable && pnpm install --frozen-lockfile --silent && pnpm build >/dev/null
+              echo "BRIDGE_CLIENT=node $PWD/dist/proxy.js" >> "$GITHUB_ENV"
+              echo "bridge: mcp-remote $(node -p "require('./package.json').version"), sdk $(node -p "require('@modelcontextprotocol/sdk/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            supergateway)
+              npm ci --silent && npm run build >/dev/null
+              echo "BRIDGE_CLIENT=node $PWD/dist/index.js" >> "$GITHUB_ENV"
+              echo "bridge: supergateway $(node -p "require('./package.json').version"), sdk $(node -p "require('@modelcontextprotocol/sdk/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+          esac
+      - name: Upstream
+        working-directory: h
+        run: |
+          EVENTS_LOG=/tmp/upstream-events.log nohup node upstream.mjs http 18080 > /tmp/upstream.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/stats >/dev/null && break; sleep 1; done
+          curl -s http://127.0.0.1:18080/stats
+      - name: Client side
+        if: ${{ contains(inputs.sides, 'client') }}
+        working-directory: h
+        env:
+          UPSTREAM_ADMIN: http://127.0.0.1:18080
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          case "${{ inputs.bridge }}" in
+            mcp-proxy) H=($BRIDGE_CLIENT --transport streamablehttp http://127.0.0.1:18080/mcp); S=($BRIDGE_CLIENT http://127.0.0.1:18080/sse) ;;
+            mcp-remote) H=($BRIDGE_CLIENT http://127.0.0.1:18080/mcp --transport http-only); S=($BRIDGE_CLIENT http://127.0.0.1:18080/sse --transport sse-only) ;;
+            supergateway) H=($BRIDGE_CLIENT --streamableHttp http://127.0.0.1:18080/mcp); S=($BRIDGE_CLIENT --sse http://127.0.0.1:18080/sse) ;;
+          esac
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}'
+          inited='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          list='{"jsonrpc":"2.0","id":"two","method":"tools/list"}'
+          {
+            echo; echo "### client side: stdio -> bridge -> upstream"; echo
+            echo "| check | result |"; echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for v in H S; do
+            declare -n cmd=$v
+            out=$( (printf '%s\n%s\n%s\n' "$init" "$inited" "$list"; sleep 6) | timeout 20 "${cmd[@]}" 2>/tmp/raw-$v.err || true)
+            total=$(printf '%s\n' "$out" | grep -c . || true)
+            bad=$(printf '%s\n' "$out" | grep . | grep -vc '^{' || true)
+            ids=$(printf '%s\n' "$out" | grep -o '"id":[^,}]*' | tr '\n' ' ')
+            echo "| raw stdout ($v: ${cmd[*]}) | $total lines, $bad not JSON-RPC; ids: \`$ids\`; first: \`$(printf '%s\n' "$out" | head -1 | cut -c1-100)\` |" >> "$GITHUB_STEP_SUMMARY"
+            for c in ts py go mcpgo; do
+              case $c in
+                ts) r=$(node ts-client.mjs "${cmd[@]}" 2>&1 | tail -1) ;;
+                py) r=$(/tmp/pyc/bin/python py_client.py "${cmd[@]}" 2>&1 | tail -1) ;;
+                go) r=$(go-sdk/client "${cmd[@]}" 2>&1 | tail -1) ;;
+                mcpgo) r=$(mcp-go/client "${cmd[@]}" 2>&1 | tail -1) ;;
+              esac
+              echo "| $c client ($v) | $(echo "$r" | tr '|' '/' | cut -c1-300) |" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          echo '### raw JSON-RPC probe (stdio side, Streamable HTTP upstream)' >> "$GITHUB_STEP_SUMMARY"
+          GENERIC=1 DRAIN=1 timeout 300 node probe.mjs stdio "${H[@]}" >> "$GITHUB_STEP_SUMMARY" 2>/tmp/probe.err || echo "probe exit $?" >> "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="stdio -> bridge -> Streamable HTTP upstream" STDERR_DIR=/tmp/stderr-h timeout 1200 node battery.mjs stdio "${H[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="stdio -> bridge -> SSE upstream" STDERR_DIR=/tmp/stderr-s timeout 1200 node battery.mjs stdio "${S[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "upstream stats: $(curl -s http://127.0.0.1:18080/stats)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Server side
+        if: ${{ contains(inputs.sides, 'server') && inputs.bridge != 'mcp-remote' }}
+        working-directory: h
+        env:
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          up="node $PWD/upstream.mjs stdio"
+          start() { # port, args...
+            local port=$1; shift
+            nohup "$@" > /tmp/server-$port.log 2>&1 &
+            for i in $(seq 1 40); do
+              pid=$( (ss -ltnpH "sport = :$port" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2) || true)
+              [ -n "$pid" ] && break; sleep 1
+            done
+            echo "server on $port: pid $pid: $*" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          case "${{ inputs.bridge }}" in
+            mcp-proxy)
+              start 18101 $BRIDGE_CLIENT --port 18101 --host 127.0.0.1 ${{ inputs.server_args }} -- node $PWD/upstream.mjs stdio
+              HTTP=http://127.0.0.1:18101/mcp; SSE=http://127.0.0.1:18101/sse ;;
+            supergateway)
+              start 18101 $BRIDGE_CLIENT --stdio "$up" --outputTransport streamableHttp --stateful --port 18101 ${{ inputs.server_args }}
+              start 18102 $BRIDGE_CLIENT --stdio "$up" --port 18102
+              HTTP=http://127.0.0.1:18101/mcp; SSE=http://127.0.0.1:18102/sse ;;
+          esac
+          echo "### server side: client -> bridge (HTTP/SSE) -> stdio upstream" >> "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="Streamable HTTP -> bridge -> stdio upstream" timeout 1200 node battery.mjs http $HTTP | tee -a "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="SSE -> bridge -> stdio upstream" timeout 1200 node battery.mjs sse $SSE | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "${{ inputs.stress }}" = 1 ]; then
+            echo "### stress.mjs over Streamable HTTP (N=10)" >> "$GITHUB_STEP_SUMMARY"
+            pid=$( (ss -ltnpH "sport = :18101" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2) || true)
+            MCP_URL=$HTTP SERVER_PID=$pid N=10 timeout 900 node stress.mjs | tee -a "$GITHUB_STEP_SUMMARY" || true
+            echo "stdio upstream processes left: $(pgrep -fc 'upstream.mjs stdio' || true)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Logs
+        if: always()
+        run: |
+          for f in /tmp/upstream.log /tmp/server-*.log /tmp/raw-*.err /tmp/probe.err; do [ -f "$f" ] && { echo "== $f"; tail -40 "$f" | cut -c1-300; }; done
+          for d in /tmp/stderr-h /tmp/stderr-s; do [ -d $d ] && for f in $d/*.log; do echo "== $f"; tail -15 "$f" | cut -c1-300; done; done
+          true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            /tmp/*.log
+            /tmp/*.err
+            /tmp/stderr-*
+          if-no-files-found: ignore
