@@ -293,6 +293,7 @@ reverse() {
 pjd() {
 	local bin=$1 out=$2 m=/tmp/gcp/m c=/tmp/gcp/c
 	mkdir -p "$out"
+	out=$(readlink -f "$out")
 	if [ ! -x /tmp/pjdfstest/pjdfstest ]; then
 		git clone -q https://github.com/pjd/pjdfstest.git /tmp/pjdfstest
 		(cd /tmp/pjdfstest && autoreconf -ifs > /dev/null 2>&1 && ./configure -q > /dev/null && make -s > /dev/null 2>&1) ||
