@@ -23,15 +23,25 @@ sleep 2
 ipcs -m -u > "$out/native-ipcs-u.txt" 2>&1
 pminfo -f ipc.shm.rss ipc.shm.swp > "$out/pminfo-shm.txt" 2>&1
 TERM=dumb COLUMNS=200 LINES=60 timeout 60 pcp atop 1 1 < /dev/null > "$out/pcp-atop-screen.txt" 2>&1
+# a 200-column interactive screen (the MEM line only has room for shrss there)
+command -v tmux > /dev/null || sudo apt-get install -y -q tmux > /dev/null 2>&1
+tmux new-session -d -s pa -x 200 -y 50 "pcp atop 2"
+sleep 8; tmux capture-pane -p -t pa > "$out/pcp-atop-tmux.txt"; tmux kill-session -t pa
 # the distro atop, unpacked next to pcp-atop (the packages conflict)
 mkdir -p "$out/native" && cd "$out/native" && apt-get download atop > /dev/null 2>&1 && dpkg -x atop_*.deb root && cd - > /dev/null
 na=$(ls "$out"/native/root/usr/bin/atop 2>/dev/null)
 [ -n "$na" ] && TERM=dumb COLUMNS=200 LINES=60 timeout 60 sudo "$na" 1 1 < /dev/null > "$out/native-atop-screen.txt" 2>&1
+if [ -n "$na" ]; then
+  tmux new-session -d -s na -x 200 -y 50 "sudo $na 2"
+  sleep 8; tmux capture-pane -p -t na > "$out/native-atop-tmux.txt"; tmux kill-session -t na
+fi
 {
   echo "--- ipcs -m -u"; grep -E "pages (allocated|resident)" "$out/native-ipcs-u.txt"
   echo "--- pminfo"; grep -E "^ipc|value" "$out/pminfo-shm.txt"
   echo "--- pcp atop MEM line(s)"; grep -E "shrss|shswp" "$out/pcp-atop-screen.txt" | head -2
   echo "--- distro atop MEM line(s)"; grep -E "shrss|shswp" "$out/native-atop-screen.txt" 2>/dev/null | head -2
+  echo "--- pcp atop, 200 columns"; grep -E "shrss|shswp" "$out/pcp-atop-tmux.txt" | head -2
+  echo "--- distro atop, 200 columns"; grep -E "shrss|shswp" "$out/native-atop-tmux.txt" 2>/dev/null | head -2
 } > "$out/digest.txt"
 rm -rf "$out/native/root" "$out/.ready"
 kill %1 2>/dev/null; wait 2>/dev/null
