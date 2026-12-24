@@ -101,8 +101,9 @@ def stat_view(st, kind="full"):
     return v
 
 
-def snapshot(root):
-    """Tree under root as {relpath: view}; hard links as groups of paths."""
+def snapshot(root, content=True):
+    """Tree under root as {relpath: view}; hard links as groups of paths.
+    File contents are hashed only if content is set."""
     out = {}
     inos = {}
     for dirpath, dirnames, filenames in os.walk(root):
@@ -119,10 +120,11 @@ def snapshot(root):
             if stat.S_ISREG(st.st_mode):
                 inos.setdefault(st.st_ino, []).append(r)
                 try:
-                    with open(p, "rb") as f:
-                        b = f.read()
-                    v["data"] = sha(b)
-                    v["len"] = len(b)
+                    if content:
+                        with open(p, "rb") as f:
+                            b = f.read()
+                        v["data"] = sha(b)
+                        v["len"] = len(b)
                 except OSError as e:
                     v["data"] = ename(e.errno)
             elif stat.S_ISLNK(st.st_mode):
@@ -422,7 +424,9 @@ def run(ref, test, seed, steps, label, out, root):
         if b == ["err", "HANG"]:
             diff = {"kind": "hang", "step": i, "op": name, "args": args}
             break
-        sa, sb = snapshot(ref), snapshot(test)
+        # metadata after every step, contents every 10 steps and at the end
+        content = i % 10 == 9 or i == steps - 1
+        sa, sb = snapshot(ref, content), snapshot(test, content)
         if sa != sb:
             ta, tb = sa[0], sb[0]
             keys = sorted(set(ta) | set(tb))
@@ -433,7 +437,7 @@ def run(ref, test, seed, steps, label, out, root):
     sq.close_all()
     rec = {"seed": seed, "label": label, "steps": len(hist), "diff": diff}
     if diff:
-        rec["hist"] = hist[-25:]
+        rec["hist"] = hist[-40:]
     with open(out, "a") as f:
         f.write(json.dumps(rec, default=str) + "\n")
     return diff

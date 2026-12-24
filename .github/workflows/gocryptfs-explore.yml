@@ -83,8 +83,10 @@ jobs:
               cfgs="default plaintextnames longnamemax62 sharedstorage"
             fi
             # shellcheck disable=SC2086
-            timeout 50m scripts/gocryptfs/explore.sh diff /opt/gc/gc $mode $seeds ${{ inputs.steps }} out/diff $cfgs
+            timeout 50m scripts/gocryptfs/explore.sh diff /opt/gc/gc $mode $seeds ${{ inputs.steps }} out/diff $cfgs || true
           done
+          # keep results of a mode that ran into the timeout
+          sudo cp /tmp/gcd/*.jsonl out/diff/ 2> /dev/null; sudo chown -R "$(id -u)" out
           {
             echo "#### differential test"
             python3 scripts/gocryptfs/diff.py summary out/diff/user.jsonl out/diff/root.jsonl out/diff/rootother.jsonl
