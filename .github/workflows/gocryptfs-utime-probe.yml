@@ -1,0 +1,49 @@
+name: gocryptfs utime probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: rfjakob/gocryptfs
+      ref:
+        default: master
+      base:
+        default: v2.7.0
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq fuse3 libssl-dev > /dev/null
+          for v in ref base; do
+            r=${{ inputs.ref }}; [ $v = base ] && r=${{ inputs.base }}
+            git clone -q https://github.com/${{ inputs.repo }}.git src-$v && git -C src-$v checkout -q $r
+            (cd src-$v && ./build-without-openssl.bash > /dev/null 2>&1) && echo "$v: $(src-$v/gocryptfs -version)"
+          done
+      - run: |
+          echo test > pw
+          echo "### ext4 (mount options: $(findmnt -no OPTIONS -T $PWD))"
+          mkdir ext4 && python3 scripts/gocryptfs/utime_probe.py ext4
+          for v in ref base; do
+            mkdir c-$v m-$v
+            src-$v/gocryptfs -init -q -scryptn 10 -plaintextnames -passfile pw c-$v
+            src-$v/gocryptfs -q -passfile pw c-$v m-$v
+            echo "### gocryptfs $v (-plaintextnames), backing = CIPHERDIR"
+            python3 scripts/gocryptfs/utime_probe.py m-$v c-$v
+            fusermount3 -u m-$v
+          done
