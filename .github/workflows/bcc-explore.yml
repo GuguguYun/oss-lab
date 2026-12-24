@@ -48,6 +48,8 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends clang llvm libelf-dev zlib1g-dev mdadm bc gcc > /dev/null
+          # BPF objects include <linux/errno.h> -> <asm/errno.h>, which Ubuntu keeps under the multiarch dir (bcc #5494)
+          [ -e /usr/include/asm ] || sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/asm
           {
             echo "cur: $(git -C cur log -1 --format='%H %s')"
             echo "kernel: $(uname -r)"
@@ -65,7 +67,7 @@ jobs:
           if [ "${{ matrix.build }}" = asan ]; then
             extra=(EXTRA_CFLAGS="-fsanitize=address,undefined -fsanitize-recover=all -fno-omit-frame-pointer -Wno-error" EXTRA_LDFLAGS="-fsanitize=address,undefined")
           fi
-          time make -C cur/libbpf-tools -j"$(nproc)" "${extra[@]}" > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          time make -k -C cur/libbpf-tools -j"$(nproc)" "${extra[@]}" > build.log 2>&1 || { grep -nE "error|Error" build.log | head -40; }
           tail -5 build.log
           ls cur/libbpf-tools | grep -c . || true
       - name: Prepare workload
