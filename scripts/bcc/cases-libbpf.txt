@@ -1,0 +1,79 @@
+# case name | tool and args | workload names (wl.py) | seconds after the workload before SIGINT (0 = tool stops by itself)
+execsnoop|execsnoop|exec|1
+execsnoop-x|execsnoop -x|exec|1
+execsnoop-q-U-T|execsnoop -q -U -T|exec|1
+execsnoop-n|execsnoop -n probe-arg-1|exec|1
+execsnoop-l|execsnoop -l second|exec|1
+exitsnoop|exitsnoop|exit|1
+exitsnoop-x|exitsnoop -x|exit|1
+exitsnoop-T|exitsnoop -T|exit|1
+opensnoop|opensnoop|open|1
+opensnoop-x|opensnoop -x|open|1
+opensnoop-e-F|opensnoop -e -F -U|open|1
+opensnoop-n|opensnoop -n python3|open|1
+statsnoop|statsnoop|stat|1
+statsnoop-x|statsnoop -x|stat|1
+filelife|filelife|filelife|1
+sigsnoop|sigsnoop|signal|1
+sigsnoop-n-x|sigsnoop -n -x|signal|1
+sigsnoop-k|sigsnoop -k|signal|1
+killsnoop|killsnoop|signal|1
+mountsnoop|mountsnoop|mount|1
+syncsnoop|syncsnoop|sync|1
+bindsnoop|bindsnoop|tcp|1
+solisten|solisten|tcp|1
+tcpconnect|tcpconnect|tcp|1
+tcpconnect-c|tcpconnect -c|tcp|1
+tcpconnlat|tcpconnlat|tcp|1
+tcplife|tcplife -w|tcp|1
+tcpstates|tcpstates|tcp|1
+tcptracer|tcptracer|tcp|1
+tcptop|tcptop -C 1 9|tcp|0
+tcprtt|tcprtt -d 9|tcp|0
+tcppktlat|tcppktlat|tcp|1
+tcpsynbl|tcpsynbl 1 9|tcp|0
+gethostlatency|gethostlatency|dns|1
+capable|capable|caps|1
+biolatency|biolatency 1 9|bio|0
+biolatency-D-F|biolatency -D -F 1 9|bio|0
+biosnoop|biosnoop|bio|1
+biopattern|biopattern 1 9|bio|0
+biostacks|biostacks|bio|1
+biotop|biotop -C 1 9|bio|0
+bitesize|bitesize 1 9|bio|0
+cachestat|cachestat 1 9|file|0
+vfsstat|vfsstat 1 9|file|0
+filetop|filetop -C 1 9|file|0
+fsslower|fsslower -t ext4 -m 0|file|1
+ext4slower|ext4slower 0|file|1
+fsdist|fsdist -t ext4 1 9|file|0
+ext4dist|ext4dist 1 9|file|0
+readahead|readahead -d 9|readahead|0
+syscount|syscount -d 9|syscalls|0
+syscount-L-P|syscount -L -P -d 9|syscalls|0
+syscount-x|syscount -x -d 9|syscalls|0
+funclatency|funclatency -u do_nanosleep -d 9|sleep|0
+funclatency-m|funclatency -m vfs_fsync_range -d 9|sync|0
+runqlat|runqlat 1 9|sleep|0
+runqlen|runqlen 1 9|cpu|0
+runqslower|runqslower 1000|cpu|1
+cpudist|cpudist 1 9|sleep|0
+cpudist-O|cpudist -O -P 1 9|sleep|0
+offcputime|offcputime 9|sleep|0
+wakeuptime|wakeuptime 9|sleep|0
+profile|profile -F 99 9|cpu|0
+profile-f|profile -f -F 49 9|cpu|0
+hardirqs|hardirqs 1 9|bio|0
+softirqs|softirqs 1 9|tcp|0
+softirqslower|softirqslower 100|tcp|1
+klockstat|klockstat -d 9|file|0
+futexctn|futexctn 1 9|futex|0
+memleak|memleak -c /tmp/bccw/leaker 2 6|none|0
+oomkill|oomkill|oom|1
+drsnoop|drsnoop -d 9|file|0
+slabratetop|slabratetop -C 1 9|file|0
+numamove|numamove|none|3
+llcstat|llcstat 9|cpu|0
+cpufreq|cpufreq -d 9|cpu|0
+mdflush|mdflush|md|1
+ksnoop|ksnoop trace do_sys_openat2|open|1

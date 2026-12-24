@@ -1,0 +1,89 @@
+# Python tools (tools/*.py installed to /usr/share/bcc/tools). Same columns as cases-libbpf.txt.
+execsnoop|execsnoop|exec|1
+execsnoop-x|execsnoop -x|exec|1
+execsnoop-q-U-T|execsnoop -q -U -T|exec|1
+exitsnoop|exitsnoop|exit|1
+opensnoop|opensnoop|open|1
+opensnoop-x|opensnoop -x|open|1
+opensnoop-e-F|opensnoop -e -F -U|open|1
+statsnoop|statsnoop|stat|1
+filelife|filelife|filelife|1
+filegone|filegone|filelife|1
+killsnoop|killsnoop|signal|1
+mountsnoop|mountsnoop|mount|1
+syncsnoop|syncsnoop|sync|1
+bindsnoop|bindsnoop|tcp|1
+solisten|solisten|tcp|1
+tcpconnect|tcpconnect|tcp|1
+tcpconnect-c|tcpconnect -c|tcp|1
+tcpaccept|tcpaccept|tcp|1
+tcpconnlat|tcpconnlat|tcp|1
+tcplife|tcplife -w|tcp|1
+tcpstates|tcpstates|tcp|1
+tcptracer|tcptracer|tcp|1
+tcptop|tcptop -C 1 9|tcp|0
+tcprtt|tcprtt -d 9|tcp|0
+tcpsynbl|tcpsynbl|tcp|1
+tcpretrans|tcpretrans|tcp|1
+tcpdrop|tcpdrop|tcp|1
+tcpcong|tcpcong 1 9|tcp|0
+tcpsubnet|tcpsubnet|tcp|1
+gethostlatency|gethostlatency|dns|1
+capable|capable|caps|1
+sslsniff|sslsniff|tls|1
+biolatency|biolatency 1 9|bio|0
+biolatency-D-F|biolatency -D -F 1 9|bio|0
+biolatpcts|biolatpcts|bio|1
+biosnoop|biosnoop|bio|1
+biopattern|biopattern 1 9|bio|0
+biotop|biotop -C 1 9|bio|0
+bitesize|bitesize|bio|1
+cachestat|cachestat 1 9|file|0
+vfsstat|vfsstat 1 9|file|0
+vfscount|vfscount|file|1
+filetop|filetop -C 1 9|file|0
+dirtop|dirtop -d /tmp/bccw -C 1 9|file|0
+fileslower|fileslower 0|file|1
+ext4slower|ext4slower 0|file|1
+ext4dist|ext4dist 1 9|file|0
+readahead|readahead -d 9|readahead|0
+dcstat|dcstat 1 9|open|0
+dcsnoop|dcsnoop -a|open|1
+syscount|syscount -d 9|syscalls|0
+syscount-L-P|syscount -L -P -d 9|syscalls|0
+syscount-x|syscount -x -d 9|syscalls|0
+funclatency|funclatency -u do_nanosleep -d 9|sleep|0
+funccount|funccount -d 9 vfs_fsync_range|sync|0
+funcslower|funcslower -m 5 do_nanosleep|sleep|1
+stackcount|stackcount -D 9 do_nanosleep|sleep|0
+trace|trace do_nanosleep|sleep|1
+runqlat|runqlat 1 9|sleep|0
+runqlen|runqlen 1 9|cpu|0
+runqslower|runqslower 1000|cpu|1
+cpudist|cpudist 1 9|sleep|0
+cpudist-O-P|cpudist -O -P 1 9|sleep|0
+cpuunclaimed|cpuunclaimed 1 9|cpu|0
+offcputime|offcputime 9|sleep|0
+offwaketime|offwaketime 9|sleep|0
+wakeuptime|wakeuptime 9|sleep|0
+profile|profile -F 99 9|cpu|0
+hardirqs|hardirqs 1 9|bio|0
+softirqs|softirqs 1 9|tcp|0
+softirqslower|softirqslower 100|tcp|1
+klockstat|klockstat -d 9|file|0
+wqlat|wqlat 1 9|file|0
+memleak|memleak -c /tmp/bccw/leaker 2 6|none|0
+oomkill|oomkill|oom|1
+drsnoop|drsnoop -d 9|file|0
+compactsnoop|compactsnoop -d 9|file|0
+slabratetop|slabratetop -C 1 9|file|0
+mdflush|mdflush|md|1
+shmsnoop|shmsnoop -d 9|none|0
+sofdsnoop|sofdsnoop -d 9|none|0
+threadsnoop|threadsnoop|futex|1
+pidpersec|pidpersec|exec|1
+swapin|swapin 1 9|none|0
+numasched|numasched|cpu|1
+llcstat|llcstat 9|cpu|0
+tplist|tplist sched:sched_switch|none|0
+bpflist|bpflist|none|0

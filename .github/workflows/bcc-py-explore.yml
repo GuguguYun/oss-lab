@@ -1,0 +1,83 @@
+name: bcc python tools explore
+
+# Builds and installs <repo>@<ref> (libbcc + Python bindings + tools/*.py) on
+# the runner and runs every tool as root while a known workload runs, like
+# bcc-explore.yml does for libbpf-tools. See scripts/bcc/cases-py.txt.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: iovisor/bcc
+      ref:
+        default: master
+      cases:
+        description: regex of case names (empty = all)
+        default: ""
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          submodules: recursive
+          fetch-depth: 0
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends zip bison build-essential cmake flex git libedit-dev \
+            libllvm18 llvm-18-dev libclang-18-dev python3 zlib1g-dev libelf-dev libfl-dev python3-setuptools \
+            liblzma-dev libdebuginfod-dev libpolly-18-dev python-is-python3 mdadm bc curl > /dev/null
+          [ -e /usr/include/asm ] || sudo ln -s /usr/include/x86_64-linux-gnu/asm /usr/include/asm
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "kernel: $(uname -r)"
+            echo "cpus: $(nproc)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build and install
+        run: |
+          set -e
+          cmake -S cur -B build -DPYTHON_CMD=python3 -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr > cmake.log 2>&1 || { tail -50 cmake.log; exit 1; }
+          time make -C build -j"$(nproc)" > build.log 2>&1 || { grep -nE "error" build.log | head -40; exit 1; }
+          sudo make -C build install > install.log 2>&1
+          python3 -c 'import bcc, sys; print(bcc.__file__)'
+          ls /usr/share/bcc/tools | wc -l
+      - name: Prepare workload
+        run: |
+          sudo mkdir -p /tmp/bccw
+          sudo env WL_DIR=/tmp/bccw timeout 30 python3 lab/scripts/bcc/wl.py leak
+      - name: Explore
+        run: |
+          CASES_FILE=$PWD/lab/scripts/bcc/cases-py.txt WARM=8 bash lab/scripts/bcc/explore.sh /usr/share/bcc/tools out "${{ inputs.cases }}"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### python tools"
+            echo
+            head -1 out/summary.tsv | sed 's/\t/ | /g; s/^/| /; s/$/ |/'
+            head -1 out/summary.tsv | sed 's/[^\t]*/---/g; s/\t/ | /g; s/^/| /; s/$/ |/'
+            tail -n +2 out/summary.tsv | sed 's/|/\\|/g; s/\t/ | /g; s/^/| /; s/$/ |/'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bcc-py-explore
+          path: out

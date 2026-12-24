@@ -355,6 +355,12 @@ def w_md():
     sh("mdadm --stop /dev/md77; losetup -d %s %s" % (a, b))
 
 
+def w_tls():
+    for u in ["https://github.com", "https://example.com"]:
+        rc, o = sh("curl -s -o /dev/null -w '%%{http_code}' %s" % u)
+        truth("curl %s -> %s rc=%d" % (u, o, rc))
+
+
 def w_mix():
     w_exec(); w_open(); w_stat(); w_sync(); w_sleep()
 
