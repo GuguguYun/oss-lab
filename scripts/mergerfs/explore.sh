@@ -62,6 +62,13 @@ build() {
 	if [ ! -e /tmp/build-env ]; then
 		sudo "$dir/src/buildtools/install-build-pkgs" > /tmp/build-pkgs.log 2>&1 || { tail -30 /tmp/build-pkgs.log; exit 1; }
 	fi
+	if [ ! -s /tmp/build-env ]; then
+		# older trees' install-build-pkgs do not write it: newest installed g++
+		local gxx
+		gxx=$(ls /usr/bin/g++-[0-9]* 2> /dev/null | sort -V | tail -1)
+		gxx=${gxx:-/usr/bin/g++}
+		printf 'export CC=%s\nexport CXX=%s\n' "${gxx/g++/gcc}" "$gxx" > /tmp/build-env
+	fi
 	# shellcheck disable=SC1091
 	. /tmp/build-env
 	echo "$*" > "$dir/make-args"
@@ -73,8 +80,9 @@ build() {
 }
 
 suite() {
-	local name=$1 out=$2 dir=/tmp/mfsbuild/$1/src rc margs
-	mkdir -p "$out"
+	local name=$1 out dir=/tmp/mfsbuild/$1/src rc margs
+	mkdir -p "$2"
+	out=$(realpath "$2")
 	# shellcheck disable=SC1091
 	. /tmp/build-env
 	margs=$(cat "$dir/../make-args")
@@ -215,6 +223,7 @@ check_log() {
 scen() {
 	local bin=$1 out=$2 m=/tmp/mfss/m opts
 	mkdir -p "$out"
+	out=$(realpath "$out")
 	images 3
 	sudo mkdir -p /tmp/mfss
 	sudo chmod 777 /tmp/mfss
@@ -308,6 +317,7 @@ scen_user() {
 enospc() {
 	local bin=$1 out=$2 v
 	mkdir -p "$out"
+	out=$(realpath "$out")
 	for v in "off|cache.files=off" "full|cache.files=full" "wb|cache.files=full,cache.writeback=true" "autofull|cache.files=auto-full"; do
 		sudo timeout 900 python3 $here/enospc.py "$bin" "${v%%|*}" "minfreespace=0,category.create=ff,${v#*|}" "$out/enospc.jsonl"
 		sudo timeout 900 python3 $here/enospc.py "$bin" "${v%%|*}-user" "minfreespace=0,category.create=ff,${v#*|}" "$out/enospc.jsonl" --as-user tester

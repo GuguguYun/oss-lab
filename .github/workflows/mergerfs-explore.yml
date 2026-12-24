@@ -28,9 +28,9 @@ on:
         description: which builds get a job (ref base asan)
         default: '["ref","base","asan"]'
       seeds:
-        default: "4"
+        default: "10"
       steps:
-        default: "250"
+        default: "400"
       parts:
         description: "suite diff scen enospc"
         default: suite diff scen enospc
@@ -101,7 +101,7 @@ jobs:
             echo "#### differential test"
             python3 scripts/mergerfs/diff.py summary out/diff/root.jsonl out/diff/rootother.jsonl out/diff/user.jsonl
             echo '```'
-            grep -H -n -i -E "ERROR: AddressSanitizer|runtime error|LeakSanitizer|SUMMARY" out/diff/*.log* | cut -c1-300 | head -40
+            grep -H -n -i -E "ERROR: AddressSanitizer|runtime error|LeakSanitizer|SUMMARY" out/diff/*.log* | cut -c1-300 | head -40 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Real-world workloads

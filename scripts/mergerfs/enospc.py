@@ -20,6 +20,11 @@ it; b1 is pre-filled directly on the branch so that only ~8 MiB are left):
   twowriters two O_WRONLY handles on one file writing alternate 1 MiB slots
   reader     a reader holds the file open, the writer appends past the branch
              end, then a new handle reads the file and a second writer appends
+  reader2    the writer opens first, a reader opens second (SABnzbd's direct
+             unpack, tail -f); the writer appends past the branch end; the
+             already open reader then reads the whole file
+  twomoves   b2 is pre-filled as well (16 MiB left) and moveonenospc=ff, so
+             the file moves b1 -> b2 and must move again b2 -> b3
 """
 import hashlib
 import json
@@ -245,8 +250,46 @@ def sc_reader():
     return {"files": {"reader.log": head + body + tail}, "errors": errs, "notes": notes}
 
 
-SCEN = [("seq", sc_seq), ("append", sc_append), ("parallel", sc_parallel),
-        ("twowriters", sc_twowriters), ("reader", sc_reader)]
+def sc_reader2():
+    head = data("r2h", 64 * 1024)
+    body = data("r2b", 20 * MiB)
+    errs = []
+    notes = {}
+    p = MNT + "/reader2.log"
+    hw = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    write_all(hw, head, errs)
+    hr = os.open(p, os.O_RDONLY)
+    for i in range(0, len(body), MiB):
+        write_all(hw, body[i:i + MiB], errs)
+    got = b""
+    while True:
+        b = os.pread(hr, MiB, len(got))
+        if not b:
+            break
+        got += b
+    notes["open_reader_len"] = len(got)
+    notes["open_reader_ok"] = got == head + body
+    notes["fstat_reader_size"] = os.fstat(hr).st_size
+    os.close(hr)
+    os.close(hw)
+    return {"files": {"reader2.log": head + body}, "errors": errs, "notes": notes}
+
+
+def sc_twomoves():
+    exp = data("tm", 40 * MiB)
+    errs = []
+    fd = os.open(MNT + "/twomoves.bin", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    for i in range(0, len(exp), MiB):
+        write_all(fd, exp[i:i + MiB], errs)
+    os.close(fd)
+    return {"files": {"twomoves.bin": exp}, "errors": errs}
+
+
+# name, function, MiB left on each pre-filled branch, extra mount options
+SCEN = [("seq", sc_seq, {0: 8}, ""), ("append", sc_append, {0: 8}, ""),
+        ("parallel", sc_parallel, {0: 8}, ""), ("twowriters", sc_twowriters, {0: 8}, ""),
+        ("reader", sc_reader, {0: 8}, ""), ("reader2", sc_reader2, {0: 8}, ""),
+        ("twomoves", sc_twomoves, {0: 8, 1: 16}, ",moveonenospc=ff")]
 
 
 def check(branches, files, uid):
@@ -294,13 +337,17 @@ def main():
         uid, gid = pw.pw_uid, pw.pw_gid
         opts += ",allow_other"
     logp = outp + ".%s.log" % label
-    for name, fn in SCEN:
+    only = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else None
+    for name, fn, fills, xopts in SCEN:
+        if only and name not in only:
+            continue
         br = setup_branches()
-        fill(br[0], 8 * MiB)
+        for bi, left in fills.items():
+            fill(br[bi], left * MiB)
         with open(logp, "a") as log:
             log.write("=== %s\n" % name)
             log.flush()
-            p = mount(binary, br, opts, log)
+            p = mount(binary, br, opts + xopts, log)
             os.chmod(MNT, 0o777)
             t0 = time.time()
             res = as_user(uid, gid, lambda: {k: v for k, v in fn().items() if k != "files"})
@@ -314,7 +361,8 @@ def main():
                "files": files, "branch_extra": extra, "free_mib": free, "mergerfs_rc": rc}
         rec["pass"] = (not res.get("exception") and not res.get("errors")
                        and all(f.get("ok") and len(f["branches"]) == 1 and f["uid_ok"] for f in files.values())
-                       and not extra)
+                       and not extra
+                       and all(v is not False for k, v in (res.get("notes") or {}).items() if k.endswith("_ok")))
         with open(outp, "a") as f:
             f.write(json.dumps(rec) + "\n")
         print("%-10s %-10s %s %s" % (label, name, "PASS" if rec["pass"] else "FAIL",
@@ -334,6 +382,8 @@ def _expected():
     EXPECTED["parallel"] = {"par%d.bin" % t: data("par%d" % t, 12 * MiB) for t in range(4)}
     EXPECTED["twowriters"] = {"two.bin": data("two", 24 * MiB)}
     EXPECTED["reader"] = {"reader.log": data("rdh", 64 * 1024) + data("rdb", 20 * MiB) + data("rdt", 2 * MiB)}
+    EXPECTED["reader2"] = {"reader2.log": data("r2h", 64 * 1024) + data("r2b", 20 * MiB)}
+    EXPECTED["twomoves"] = {"twomoves.bin": data("tm", 40 * MiB)}
 
 
 _expected()
