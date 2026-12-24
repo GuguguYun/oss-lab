@@ -11,6 +11,7 @@ splits the output back on the markers.
 """
 import itertools
 import json
+import os
 import random
 import subprocess
 import sys
@@ -387,6 +388,8 @@ def main():
         else:
             exprs = ['%s(%s)' % (name, '; '.join(random.choice(ARGS3) for _ in range(ar)))
                      for _ in range(60)]
+        if os.environ.get('JQ_GEN_LIGHT') and name in ('until', 'repeat', 'combinations', 'jn', 'yn'):
+            continue
         split = name in SPLIT
         if split:
             for k, e in enumerate(exprs):

@@ -1,0 +1,95 @@
+name: jq other architectures
+
+# Upstream jq CI cross-builds for 8 architectures but only runs the tests on
+# amd64. This builds <repo>@<ref> statically for one architecture, runs
+# `make check` under qemu-user (i386 runs natively), and runs the generated
+# expressions of scripts/jq/gen.py with that binary and with a native amd64
+# build of the same commit, listing every output that differs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: jqlang/jq
+      ref:
+        default: master
+      archs:
+        description: JSON list
+        default: '["i386","armhf","armel","arm64","s390x","ppc64el","riscv64"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  arch:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.archs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          submodules: true
+      - name: Dependencies
+        run: |
+          case "${{ matrix.arch }}" in
+            i386) cc=i686-linux-gnu ;; armhf) cc=arm-linux-gnueabihf ;; armel) cc=arm-linux-gnueabi ;;
+            arm64) cc=aarch64-linux-gnu ;; s390x) cc=s390x-linux-gnu ;; ppc64el) cc=powerpc64le-linux-gnu ;;
+            riscv64) cc=riscv64-linux-gnu ;;
+          esac
+          echo "CROSS=$cc" >> "$GITHUB_ENV"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq automake autoconf libtool bison flex qemu-user-static binfmt-support \
+            "crossbuild-essential-${{ matrix.arch }}" > /dev/null
+          echo "cur: $(git -C cur log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          cp -a cur native
+          (cd native && autoreconf -i > /dev/null 2>&1 && ./configure --disable-docs --with-oniguruma=builtin \
+             --enable-static --enable-all-static CFLAGS="-O2 -pthread -fstack-protector-all" > /dev/null && make -j"$(nproc)" > /dev/null 2>&1) &
+          (cd cur && autoreconf -i > /dev/null 2>&1 && ./configure --host="$CROSS" --disable-docs --with-oniguruma=builtin \
+             --enable-static --enable-all-static CC="$CROSS-gcc" AR="$CROSS-ar" CFLAGS="-O2 -pthread -fstack-protector-all" > /dev/null \
+             && make -j"$(nproc)" > /dev/null 2>&1)
+          wait
+          file cur/jq native/jq | tee -a "$GITHUB_STEP_SUMMARY"
+          cur/jq --version
+      - name: Test suite
+        continue-on-error: true
+        run: |
+          cd cur
+          make check -j"$(nproc)" > ../check.log 2>&1; rc=$?
+          echo "### make check on ${{ matrix.arch }}: rc=$rc" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^# (TOTAL|PASS|FAIL|ERROR|SKIP|XFAIL)' test-suite.log >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E '^(FAIL|ERROR):' ../check.log >> "$GITHUB_STEP_SUMMARY" || true
+          mkdir -p ../res; cp test-suite.log tests/*.log ../res/ 2>/dev/null || true
+      - name: Expressions vs native amd64
+        run: |
+          mkdir -p res
+          JQ_GEN_LIGHT=1 python3 lab/scripts/jq/gen.py native/jq > res/cases.json
+          python3 lab/scripts/jq/run.py jq-native native/jq res/cases.json res/jq-native.jsonl "$(nproc)" 30 &
+          python3 lab/scripts/jq/run.py jq-cross cur/jq res/cases.json res/jq-cross.jsonl "$(nproc)" 120
+          wait
+          python3 lab/scripts/jq/archdiff.py res/cases.json res/jq-native.jsonl res/jq-cross.jsonl res/archdiff.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack
+        if: always()
+        run: |
+          rm -f res/jq-native.jsonl res/jq-cross.jsonl.gz; gzip -f res/jq-cross.jsonl 2>/dev/null || true
+          tar czf jq-arch.tgz res check.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jq-arch-${{ matrix.arch }}
+          path: jq-arch.tgz
