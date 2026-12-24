@@ -15,6 +15,9 @@ on:
       tests:
         description: extra QA tests (./check arguments) after the sanity group
         default: ""
+      tests_gittree:
+        description: QA tests to run from the source tree's qa/ (tests that need bigarchives)
+        default: ""
       matrix:
         description: JSON list of {platform, os} (default = upstream ci.yml non-experimental entries)
         default: '[{"platform":"ubuntu1804-i386-container","os":"ubuntu-latest"},{"platform":"ubuntu2004-container","os":"ubuntu-latest"},{"platform":"ubuntu2204-container","os":"ubuntu-latest"},{"platform":"ubuntu2204-aarch64-container","os":"ubuntu-24.04-arm"},{"platform":"ubuntu2404-container","os":"ubuntu-latest"},{"platform":"ubuntu2404-aarch64-container","os":"ubuntu-24.04-arm"},{"platform":"ubuntu2604-container","os":"ubuntu-latest"},{"platform":"ubuntu2604-aarch64-container","os":"ubuntu-24.04-arm"},{"platform":"fedora43-container","os":"ubuntu-22.04"},{"platform":"fedora44-container","os":"ubuntu-22.04"},{"platform":"fedora45-container","os":"ubuntu-22.04"},{"platform":"centos-stream8-container","os":"ubuntu-latest"},{"platform":"centos-stream9-container","os":"ubuntu-22.04"},{"platform":"centos-stream10-container","os":"ubuntu-22.04"}]'
@@ -84,6 +87,14 @@ jobs:
           { echo "### ${{ matrix.platform }}: ./check ${{ inputs.tests }}"; echo '```'; grep -E "^[0-9]+|^Passed|^Failed|^Not run|^Ran:" extra.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           # ./check ends with "Passed N tests" or "Failed N of M tests"
           ! grep -q "^Failed" extra.log && grep -qE "^Passed [0-9]+ test" extra.log
+
+      - name: QA (extra tests, from the git tree)
+        if: always() && steps.init_qa.outcome == 'success' && inputs.tests_gittree != ''
+        run: |
+          set -o pipefail
+          build/ci/ci-run.py ${{ matrix.platform }} exec "cd qa && (make -C src > /dev/null 2>&1 || true) && ./check -TT ${{ inputs.tests_gittree }} 2>&1; for f in *.out.bad; do [ -f \$f ] && { echo == \$f; diff \${f%.bad} \$f; }; done" | tee gittree.log
+          { echo "### ${{ matrix.platform }}: qa/check ${{ inputs.tests_gittree }} (git tree)"; echo '```'; grep -E "^[0-9]+|^Passed|^Failed|^Not run|^[<>]" gittree.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ! grep -q "^Failed" gittree.log && grep -qE "^Passed [0-9]+ test" gittree.log
 
       - name: Copy test results
         if: always() && steps.init_qa.outcome == 'success'
