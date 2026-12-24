@@ -40,13 +40,15 @@ run_case() {
 	# interval tools stop by themselves; others get SIGINT, as from Ctrl-C
 	if [ "$tail" != 0 ] && kill -0 $tpid 2>/dev/null; then
 		how=int
-		sudo pkill -INT -f "^$BIN/$tool( |\$)"
+		# timeout(1) passes the signal on to the tool (a binary, or a script run by its interpreter)
+		sudo pkill -INT -f "^timeout --preserve-status -s INT -k 5 ${total}s "
 	fi
 	wait $tpid; local rc=$?
 	[ $rc = 137 ] && how=killed
 	local secs=$(echo "$(date +%s.%N) - $start" | bc)
 	local san=0
-	ls "$d"/asan.* "$d"/ubsan.* >/dev/null 2>&1 && san=$(cat "$d"/asan.* "$d"/ubsan.* 2>/dev/null | grep -cE 'ERROR: AddressSanitizer|runtime error:')
+	local logs=$(find "$d" -maxdepth 1 \( -name 'asan.*' -o -name 'ubsan.*' \))
+	[ -n "$logs" ] && san=$(cat $logs | grep -cE 'ERROR: AddressSanitizer|runtime error:')
 	san=$((san + $(grep -cE 'ERROR: AddressSanitizer|runtime error:' "$d/err")))
 	local fe=$(grep -vE '^\s*$' "$d/err" | grep -vE '^libbpf: ' | head -1 | tr '\t' ' ' | cut -c1-150)
 	printf '%s\t%s\t%s\t%.1f\t%s\t%s\t%s\t%s\n' "$name" "$how" "$rc" "$secs" "$(wc -l < "$d/out")" "$(wc -l < "$d/err")" "$san" "${fe:--}" >> "$OUT/summary.tsv"
