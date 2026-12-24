@@ -1,0 +1,50 @@
+name: pcp archive peek
+
+# Installs the distro pcp package and dumps a few metrics from archives in
+# the pcp git tree (sparse checkout of qa/archives and qa/bigarchives), to
+# read raw recorded values and metadata without building pcp.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: performancecopilot/pcp
+      ref:
+        default: main
+      archives:
+        description: archive basenames relative to the repo root
+        default: qa/bigarchives/20201109 qa/archives/pcp-zeroconf
+      metrics:
+        default: ipc.shm.rss ipc.shm.swp ipc.shm.tot ipc.shm.max_segsz ipc.shm.max_shmsys hinv.pagesize
+
+permissions:
+  contents: read
+
+jobs:
+  peek:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          sparse-checkout: |
+            qa/archives
+            qa/bigarchives
+      - run: sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q pcp > /dev/null
+      - name: Dump
+        run: |
+          {
+            echo '```'
+            git log -1 --format='checked out %H'
+            for a in ${{ inputs.archives }}; do
+              echo "=== $a"
+              pminfo -d -a $a ${{ inputs.metrics }} 2>&1
+              for m in ${{ inputs.metrics }}; do
+                echo "--- $m (first and last samples)"
+                pmdumplog -a $a $m 2>&1 | grep -E "^[0-9:. ]+ +[0-9]+ metric|value" | head -4
+                pmdumplog -a $a $m 2>&1 | grep -E "value" | tail -1
+              done
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
