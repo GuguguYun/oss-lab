@@ -24,17 +24,28 @@ if sudo apparmor_parser -r /etc/apparmor.d/firejail-default 2> "../parser-$label
 else
   row "apparmor_parser -r firejail-default" "FAILED: $(head -1 "../parser-$label.err")"
 fi
-row "confinement inside firejail --apparmor" "$(firejail --noprofile --quiet --apparmor cat /proc/self/attr/current 2>&1 | tr -d '\0' | head -1)"
-py='import os,errno
-try:
-    os.unshare(os.CLONE_NEWUSER); print("ok")
-except OSError as e:
-    print(errno.errorcode[e.errno])'
-row "unshare(CLONE_NEWUSER), no firejail" "$(python3 -c "$py" 2>&1 | tail -1)"
-row "unshare(CLONE_NEWUSER), firejail --noprofile" "$(firejail --noprofile --quiet python3 -c "$py" 2>&1 | tail -1)"
-row "unshare(CLONE_NEWUSER), firejail --noprofile --apparmor" "$(firejail --noprofile --quiet --apparmor python3 -c "$py" 2>&1 | tail -1)"
-r=$(firejail --noprofile --quiet --apparmor bwrap --unshare-user --ro-bind / / true 2>&1; echo "rc=$?")
-row "bwrap --unshare-user true, firejail --noprofile --apparmor" "$(echo "$r" | tr '\n' ' ' | cut -c1-120)"
-r=$(firejail --noprofile --quiet --apparmor unshare --user true 2>&1; echo "rc=$?")
-row "unshare --user true, firejail --noprofile --apparmor" "$(echo "$r" | tr '\n' ' ' | cut -c1-120)"
+py='import ctypes,errno,os
+libc=ctypes.CDLL(None,use_errno=True)
+r=libc.unshare(0x10000000)
+print("ok" if r==0 else errno.errorcode[ctypes.get_errno()])'
+checks() { # $1 = how the profile was loaded
+  row "[$1] confinement inside firejail --apparmor" "$(firejail --noprofile --quiet --apparmor cat /proc/self/attr/current 2>&1 | tr -d '\0' | head -1)"
+  row "[$1] unshare(CLONE_NEWUSER), no firejail" "$(python3 -c "$py" 2>&1 | tail -1)"
+  row "[$1] unshare(CLONE_NEWUSER), firejail --noprofile" "$(firejail --noprofile --quiet python3 -c "$py" 2>&1 | tail -1)"
+  row "[$1] unshare(CLONE_NEWUSER), firejail --noprofile --apparmor" "$(firejail --noprofile --quiet --apparmor python3 -c "$py" 2>&1 | tail -1)"
+  local r
+  r=$(firejail --noprofile --quiet --apparmor /usr/bin/bwrap --unshare-user --ro-bind / / /usr/bin/true 2>&1; echo "rc=$?")
+  row "[$1] bwrap --unshare-user, firejail --noprofile --apparmor" "$(echo "$r" | tr '\n' ' ' | cut -c1-120)"
+  r=$(firejail --noprofile --quiet --apparmor unshare --user /usr/bin/true 2>&1; echo "rc=$?")
+  row "[$1] unshare --user, firejail --noprofile --apparmor" "$(echo "$r" | tr '\n' ' ' | cut -c1-120)"
+}
+checks "distro parser.conf"
+# Load the installed profile again against the running kernel's feature set
+# (no pinned policy-features ABI), which enables userns mediation for it.
+if sudo apparmor_parser -r --policy-features /sys/kernel/security/apparmor/features /etc/apparmor.d/firejail-default 2> "../parser2-$label.err"; then
+  row "apparmor_parser -r --policy-features <kernel>" ok
+  checks "kernel features"
+else
+  row "apparmor_parser -r --policy-features <kernel>" "FAILED: $(head -1 "../parser2-$label.err")"
+fi
 exit 0

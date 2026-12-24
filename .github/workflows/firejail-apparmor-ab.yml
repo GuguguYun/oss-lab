@@ -56,6 +56,7 @@ jobs:
             echo "runner: ${{ matrix.runner }}, kernel $(uname -srm), $(. /etc/os-release; echo $PRETTY_NAME)"
             echo "libapparmor: $(pkg-config --modversion libapparmor), apparmor_parser: $(apparmor_parser --version | head -1)"
             echo "kernel.apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a), apparmor enabled: $(cat /sys/module/apparmor/parameters/enabled)"
+            echo "parser.conf: $(grep -v '^#' /etc/apparmor/parser.conf | grep . | tr '\n' ' ')"
             echo "base: $(git -C base log -1 --format='%H %s')"
             echo "head: $(git -C head log -1 --format='%H %s')"
           } | tee -a "$GITHUB_STEP_SUMMARY"
