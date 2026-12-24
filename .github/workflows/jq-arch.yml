@@ -13,6 +13,8 @@ on:
         default: jqlang/jq
       ref:
         default: master
+      exprs:
+        default: "yes"
       archs:
         description: JSON list
         default: '["i386","armhf","armel","arm64","s390x","ppc64el","riscv64"]'
@@ -61,8 +63,8 @@ jobs:
           (cd native && autoreconf -i > /dev/null 2>&1 && ./configure --disable-docs --with-oniguruma=builtin \
              --enable-static --enable-all-static CFLAGS="-O2 -pthread -fstack-protector-all" > /dev/null && make -j"$(nproc)" > /dev/null 2>&1) &
           (cd cur && autoreconf -i > /dev/null 2>&1 && ./configure --host="$CROSS" --disable-docs --with-oniguruma=builtin \
-             --enable-static --enable-all-static CC="$CROSS-gcc" AR="$CROSS-ar" CFLAGS="-O2 -pthread -fstack-protector-all" > /dev/null \
-             && make -j"$(nproc)" > /dev/null 2>&1)
+             --enable-static --enable-all-static CC="$CROSS-gcc" AR="$CROSS-ar" CFLAGS="-O2 -pthread -fstack-protector-all" > ../configure.log 2>&1 \
+             && make -j"$(nproc)" > ../build.log 2>&1) || { tail -30 configure.log; grep -n -B2 -A6 -E "error|Error" build.log | head -80; exit 1; }
           wait
           file cur/jq native/jq | tee -a "$GITHUB_STEP_SUMMARY"
           cur/jq --version
@@ -70,12 +72,13 @@ jobs:
         continue-on-error: true
         run: |
           cd cur
-          make check -j"$(nproc)" > ../check.log 2>&1; rc=$?
+          make check SUBDIRS= -j"$(nproc)" > ../check.log 2>&1; rc=$?
           echo "### make check on ${{ matrix.arch }}: rc=$rc" >> "$GITHUB_STEP_SUMMARY"
           grep -E '^# (TOTAL|PASS|FAIL|ERROR|SKIP|XFAIL)' test-suite.log >> "$GITHUB_STEP_SUMMARY" || true
           grep -E '^(FAIL|ERROR):' ../check.log >> "$GITHUB_STEP_SUMMARY" || true
           mkdir -p ../res; cp test-suite.log tests/*.log ../res/ 2>/dev/null || true
       - name: Expressions vs native amd64
+        if: inputs.exprs == 'yes'
         run: |
           mkdir -p res
           JQ_GEN_LIGHT=1 python3 lab/scripts/jq/gen.py native/jq > res/cases.json
