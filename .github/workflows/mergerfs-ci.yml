@@ -38,12 +38,14 @@ jobs:
     steps:
       - name: Checkout
         run: |
-          git clone -q "https://github.com/${{ inputs.repo }}.git" src
-          git -C src checkout -q "${{ inputs.ref }}"
-          git -C src log -1 --format='tested commit: %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          # under /tmp: TEST_movefile_enospc re-runs itself in `unshare -Urnm`,
+          # where root cannot read the runner's 0750 home directory
+          git clone -q "https://github.com/${{ inputs.repo }}.git" /tmp/src
+          git -C /tmp/src checkout -q "${{ inputs.ref }}"
+          git -C /tmp/src log -1 --format='tested commit: %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build dependencies
         run: |
-          sudo src/buildtools/install-build-pkgs > /tmp/pkgs.log 2>&1 || { tail -30 /tmp/pkgs.log; exit 1; }
+          sudo /tmp/src/buildtools/install-build-pkgs > /tmp/pkgs.log 2>&1 || { tail -30 /tmp/pkgs.log; exit 1; }
           sudo apt-get install -y -qq fuse3 python3 clang > /dev/null
           echo 'user_allow_other' | sudo tee -a /etc/fuse.conf > /dev/null
       - name: Build
@@ -54,23 +56,23 @@ jobs:
             sanitize) args="SANITIZE=1" ;;
             clang) export CC=clang CXX=clang++; args="RELEASE=1" ;;
           esac
-          cd src
+          cd /tmp/src
           make -j"$(nproc)" $args 2>&1 | tail -5
           make -j"$(nproc)" $args tests 2>&1 | tail -3
           ./build/mergerfs --version | head -1
       - name: Unit tests
         run: |
-          cd src
+          cd /tmp/src
           ./build/tests 2>&1 | tail -15
       - name: Integration tests (root)
         run: |
-          cd src
-          sudo python3 tests/run-tests 2>&1 | tee ../integration.txt
+          cd /tmp/src
+          sudo python3 tests/run-tests 2>&1 | tee /tmp/integration.txt
           {
             echo "#### ${{ matrix.runner }} ${{ matrix.build }}: integration"
             echo '```'
-            echo "$(grep -c ': PASS' ../integration.txt) pass, $(grep -c ': FAIL' ../integration.txt) fail, $(grep -c ': SKIP' ../integration.txt) skip"
-            grep -E ': (FAIL|SKIP)' ../integration.txt | cut -c1-300
+            echo "$(grep -c ': PASS' /tmp/integration.txt) pass, $(grep -c ': FAIL' /tmp/integration.txt) fail, $(grep -c ': SKIP' /tmp/integration.txt) skip"
+            grep -E ': (FAIL|SKIP)' /tmp/integration.txt | cut -c1-300 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          ! grep -q ': FAIL' ../integration.txt
+          ! grep -q ': FAIL' /tmp/integration.txt
