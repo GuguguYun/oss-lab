@@ -186,10 +186,13 @@ class Seq:
         r = self.rnd
         op = r.choice(["mkdir", "rmdir", "creat", "open", "open", "close", "pwrite", "pwrite",
                        "write", "pread", "ftrunc", "trunc", "fsync", "falloc", "pfalloc",
-                       "cfr", "rename", "rename", "rename2", "link", "unlink", "symlink",
+                       "cfr", "rename", "rename", "link", "unlink", "symlink",
                        "readlink", "chmod", "fchmod", "utime", "setx", "getx", "rmx", "listx",
                        "mkfifo", "stat", "readdir", "seek", "mmapw", "access",
-                       "fstat", "chown", "tmpfile", "rename", "link", "mkdir"])
+                       "fstat", "chown", "rename", "link", "mkdir"])
+        # not generated: renameat2 flags and O_TMPFILE, which mergerfs / the
+        # kernel's FUSE do not support (EINVAL / EOPNOTSUPP), so the ext4
+        # side would run ahead
         p, q = self.path(), self.path()
         slot = r.randrange(4)
         if op == "mkdir":
@@ -280,7 +283,10 @@ class Seq:
         if op == "symlink":
             # (a 300 byte target gives ENAMETOOLONG on ext4 but ENOENT on
             # mergerfs when walked; recorded separately, kept out of the run)
-            t = r.choice(["a", "../a", "/etc/hostname", "x" * 250, "L" * 176, ""])
+            # (targets stay inside the test root: "../a" or "/etc/hostname"
+            # from a top level link resolve to different places for the
+            # two trees)
+            t = r.choice(["a", "b/a", "f", "x" * 250, "d" * 176, ""])
             return op, [t, p], lambda s: call(os.symlink, t, self.P(s, p))
         if op == "readlink":
             return op, [p], lambda s: call(os.readlink, self.P(s, p))
