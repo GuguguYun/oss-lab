@@ -1,0 +1,109 @@
+name: mcp-proxy eof a/b
+
+# Same runner, mcp-proxy <base> and <head> in stdio -> Streamable HTTP mode in front of
+# scripts/mcp-bridge/upstream.mjs. Four real stdio clients (TypeScript, Python, Go SDK, mcp-go)
+# connect, list, call and quit, <rounds> times each; then battery.mjs clientGone quits while a
+# 8 s tool call is running, <rounds> times. Counted on the upstream: sessions opened, DELETEs
+# received, sessions left open, in-flight calls aborted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: sparfenyuk/mcp-proxy
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/mcp-proxy
+      head:
+        required: true
+      rounds:
+        default: "5"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp ../lab/scripts/mcp-bridge/*.mjs ../lab/scripts/mcp-stdio-clients/ts-client.mjs ../lab/scripts/mcp-stdio-clients/py_client.py .
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q mcp
+          for c in go-sdk mcp-go; do
+            mkdir -p $c && cp ../lab/scripts/mcp-stdio-clients/$c/main.go $c/
+            (cd $c && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          done
+          for side in base head; do
+            python -m venv /tmp/$side && /tmp/$side/bin/pip install -q ../$side
+            echo "$side: $(git -C ../$side log -1 --format='%H %s'); mcp $(/tmp/$side/bin/pip show mcp | grep ^Version | cut -d' ' -f2)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "clients: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"), python mcp $(/tmp/pyc/bin/python -c 'import importlib.metadata as m; print(m.version("mcp"))'), $(cd go-sdk && go list -m github.com/modelcontextprotocol/go-sdk), $(cd mcp-go && go list -m github.com/mark3labs/mcp-go)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        working-directory: h
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          EVENTS_LOG=/tmp/events.log nohup node upstream.mjs http 18080 > /tmp/upstream.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/stats >/dev/null && break; sleep 1; done
+          URL=http://127.0.0.1:18080/mcp
+          R=${{ inputs.rounds }}
+          stat() { curl -s http://127.0.0.1:18080/stats | jq -r "$1"; }
+          {
+            echo; echo "| build | client | runs | client result (last) | upstream sessions opened | DELETEs received | sessions still open 2 s later | in-flight calls aborted |"
+            echo "|---|---|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for side in base head; do
+            P=/tmp/$side/bin/mcp-proxy
+            for c in ts py go mcpgo gone; do
+              o0=$(stat .opened); d0=$(stat .deleted); a0=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              for r in $(seq 1 $R); do
+                case $c in
+                  ts) res=$(node ts-client.mjs $P --transport streamablehttp $URL 2>&1 | tail -1) ;;
+                  py) res=$(/tmp/pyc/bin/python py_client.py $P --transport streamablehttp $URL 2>&1 | tail -1) ;;
+                  go) res=$(go-sdk/client $P --transport streamablehttp $URL 2>&1 | tail -1) ;;
+                  mcpgo) res=$(mcp-go/client $P --transport streamablehttp $URL 2>&1 | tail -1) ;;
+                  gone) res=$(SCENARIOS=clientGone node battery.mjs stdio $P --transport streamablehttp $URL 2>&1 | grep '^| clientGone' | cut -d'|' -f4) ;;
+                esac
+              done
+              sleep 2
+              o1=$(stat .opened); d1=$(stat .deleted); a1=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              label=$c; [ $c = gone ] && label="battery clientGone (quits during a 8 s call)"
+              echo "| $side | $label | $R | $(echo "$res" | tr '|' '/' | cut -c1-160) | $((o1-o0)) | $((d1-d0)) | $(stat .open) | $((a1-a0)) |" >> "$GITHUB_STEP_SUMMARY"
+              curl -s -X POST http://127.0.0.1:18080/admin/reset >/dev/null
+            done
+          done
+      - name: Logs
+        if: always()
+        run: tail -30 /tmp/upstream.log; tail -5 /tmp/events.log; true

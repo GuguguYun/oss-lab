@@ -1,0 +1,166 @@
+name: mcp-proxy ci
+
+# Copy of sparfenyuk/mcp-proxy .github/workflows/ci.yaml (lint = pre-commit, mypy, pytest on
+# 3.10..3.15 + 3.14t, container image tests, combined coverage --fail-under 83) for any
+# <repo>@<ref>. Codecov upload and release are left out. <pytest_args> narrows the test jobs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/mcp-proxy
+      ref:
+        required: true
+      pytest_args:
+        default: ""
+      container:
+        default: "1"
+
+permissions:
+  contents: read
+
+env:
+  CI: true
+  COLUMNS: 120
+  PYTHON_VERSION: "3.13"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: echo "checked out $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --all-extras --all-packages
+      - run: uv run python -m ensurepip
+      - uses: pre-commit/action@v3.0.1
+        with:
+          extra_args: --all-files --verbose
+        env:
+          SKIP: no-commit-to-branch
+
+  mypy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --all-extras --all-packages
+      - run: uv run --frozen mypy --python-version $UV_PYTHON src
+
+  test:
+    name: test on ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.14t", "3.15"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: echo "checked out $(git log -1 --format='%H %s')"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: ${{ matrix.python-version }}
+      - run: mkdir coverage
+      - run: uv run --frozen coverage run -m pytest -rfE ${{ inputs.pytest_args }} 2>&1 | tee /tmp/pytest.log; exit ${PIPESTATUS[0]}
+        env:
+          COVERAGE_FILE: coverage/.coverage.${{ runner.os }}-py${{ matrix.python-version }}-standard
+      - if: always()
+        run: |
+          { echo "### ${{ matrix.python-version }}"; echo '```'; grep -E '^(FAILED|ERROR)|passed|failed' /tmp/pytest.log | tail -20; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ matrix.python-version }}
+          path: coverage
+          include-hidden-files: true
+
+  container:
+    if: ${{ inputs.container == '1' }}
+    name: Container runtime (${{ matrix.flavor }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: alpine
+            dockerfile: Dockerfile
+            target: ""
+            image: mcp-proxy:flavors-alpine
+          - flavor: debian
+            dockerfile: Dockerfile.debian
+            target: debian
+            image: mcp-proxy:flavors-debian
+          - flavor: debian-node
+            dockerfile: Dockerfile.debian
+            target: debian-node
+            image: mcp-proxy:flavors-debian-node
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: mkdir coverage
+      - run: uv sync --frozen --all-extras --all-packages
+      - name: Build container image
+        run: |
+          target_args=()
+          if [[ -n "${{ matrix.target }}" ]]; then
+            target_args=(--target "${{ matrix.target }}")
+          fi
+          docker build --file "${{ matrix.dockerfile }}" "${target_args[@]}" --tag "${{ matrix.image }}" .
+      - run: uv run --frozen coverage run -m pytest -q tests/test_container_image.py
+        env:
+          MCP_PROXY_TEST_IMAGE: ${{ matrix.image }}
+          MCP_PROXY_TEST_FLAVOR: ${{ matrix.flavor }}
+          COVERAGE_FILE: coverage/.coverage.${{ runner.os }}-container-${{ matrix.flavor }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-container-${{ matrix.flavor }}
+          path: coverage
+          include-hidden-files: true
+
+  coverage:
+    if: ${{ always() && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    needs: [test, container]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: coverage
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.13.10"
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - run: uv run --frozen coverage combine coverage
+      - run: uv run --frozen coverage report --fail-under 83 | tail -5 | tee -a "$GITHUB_STEP_SUMMARY"; exit ${PIPESTATUS[0]}
