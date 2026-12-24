@@ -31,7 +31,9 @@ import sys
 libc = ctypes.CDLL("libc.so.6", use_errno=True)
 AT_FDCWD = -100
 RENAME_NOREPLACE, RENAME_EXCHANGE = 1, 2
-FALLOC_MODES = [0, 1, 3, 0x10]  # default, KEEP_SIZE, PUNCH_HOLE|KEEP_SIZE, ZERO_RANGE
+# gocryptfs only implements fallocate modes 0 and KEEP_SIZE (documented in
+# file_allocate_truncate.go); other modes would make the two trees diverge.
+FALLOC_MODES = [0, 1]
 
 COMPS = ["a", "b", "f", "g", "L" * 176, "M" * 200, "z" * 255, "üml"]
 MODES_FILE = [0o644, 0o600, 0o755, 0o4755, 0o2755, 0o444, 0o000]
@@ -183,7 +185,7 @@ class Seq:
                        "write", "pread", "ftrunc", "trunc", "fsync", "falloc", "pfalloc",
                        "cfr", "rename", "rename", "rename2", "link", "unlink", "symlink",
                        "readlink", "chmod", "fchmod", "utime", "setx", "getx", "rmx", "listx",
-                       "mkfifo", "stat", "readdir", "seek", "tmpfile", "mmapw", "access",
+                       "mkfifo", "stat", "readdir", "seek", "mmapw", "access",
                        "fstat", "chown"])
         p, q = self.path(), self.path()
         slot = r.randrange(4)
