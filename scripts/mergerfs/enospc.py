@@ -23,8 +23,10 @@ it; b1 is pre-filled directly on the branch so that only ~8 MiB are left):
   reader2    the writer opens first, a reader opens second (SABnzbd's direct
              unpack, tail -f); the writer appends past the branch end; the
              already open reader then reads the whole file
-  twomoves   b2 is pre-filled as well (16 MiB left) and moveonenospc=ff, so
-             the file moves b1 -> b2 and must move again b2 -> b3
+  twomoves   an existing 64 KiB file on b1 (1 MiB left) gets 40 MiB appended;
+             b2 has 16 MiB left; minfreespace=4M keeps b1 out once it is full,
+             moveonenospc=lfs picks b2 first, so the file has to move
+             b1 -> b2 and then again b2 -> b3
 """
 import hashlib
 import json
@@ -276,20 +278,24 @@ def sc_reader2():
 
 
 def sc_twomoves():
-    exp = data("tm", 40 * MiB)
+    # twomoves.bin already exists on b1 (64 KiB, written there directly)
+    body = data("tm", 40 * MiB)
     errs = []
-    fd = os.open(MNT + "/twomoves.bin", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-    for i in range(0, len(exp), MiB):
-        write_all(fd, exp[i:i + MiB], errs)
+    fd = os.open(MNT + "/twomoves.bin", os.O_WRONLY | os.O_APPEND)
+    for i in range(0, len(body), MiB):
+        write_all(fd, body[i:i + MiB], errs)
     os.close(fd)
-    return {"files": {"twomoves.bin": exp}, "errors": errs}
+    return {"files": {"twomoves.bin": None}, "errors": errs}
 
 
 # name, function, MiB left on each pre-filled branch, extra mount options
 SCEN = [("seq", sc_seq, {0: 8}, ""), ("append", sc_append, {0: 8}, ""),
         ("parallel", sc_parallel, {0: 8}, ""), ("twowriters", sc_twowriters, {0: 8}, ""),
         ("reader", sc_reader, {0: 8}, ""), ("reader2", sc_reader2, {0: 8}, ""),
-        ("twomoves", sc_twomoves, {0: 8, 1: 16}, ",moveonenospc=ff")]
+        ("twomoves", sc_twomoves, {0: 1, 1: 16}, ",minfreespace=4M,moveonenospc=lfs")]
+
+# files written directly on b1 before mounting: (name, content)
+PRECREATE = {"twomoves": ("twomoves.bin", None)}
 
 
 def check(branches, files, uid):
@@ -342,6 +348,11 @@ def main():
         if only and name not in only:
             continue
         br = setup_branches()
+        if name in PRECREATE:
+            fname, _ = PRECREATE[name]
+            with open(os.path.join(br[0], fname), "wb") as f:
+                f.write(data("tmh", 64 * 1024))
+            os.chown(os.path.join(br[0], fname), uid, gid)
         for bi, left in fills.items():
             fill(br[bi], left * MiB)
         with open(logp, "a") as log:
@@ -399,7 +410,7 @@ def _expected():
     EXPECTED["twowriters"] = {"two.bin": data("two", 24 * MiB)}
     EXPECTED["reader"] = {"reader.log": data("rdh", 64 * 1024) + data("rdb", 20 * MiB) + data("rdt", 2 * MiB)}
     EXPECTED["reader2"] = {"reader2.log": data("r2h", 64 * 1024) + data("r2b", 20 * MiB)}
-    EXPECTED["twomoves"] = {"twomoves.bin": data("tm", 40 * MiB)}
+    EXPECTED["twomoves"] = {"twomoves.bin": data("tmh", 64 * 1024) + data("tm", 40 * MiB)}
 
 
 _expected()
