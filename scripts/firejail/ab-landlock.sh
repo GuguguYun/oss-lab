@@ -30,7 +30,7 @@ t("rename(a/x, bin/x) gains execute", lambda: os.rename(W + "/a/x", W + "/bin/x"
 t("rename(a/t, /tmp/t) to a path without rules", lambda: os.rename(W + "/a/t", "/tmp/ll-t"))
 t("create file outside write rule (/var/tmp)", lambda: open("/var/tmp/ll-new", "w").close())
 PY
-LL=(firejail --noprofile --quiet --landlock.fs.read=/ --landlock.fs.write="$HOME" --landlock.fs.execute=/usr --landlock.fs.execute="$W/bin" --landlock.enforce)
+LL=(firejail --noprofile --quiet --landlock.fs.read=/ --landlock.fs.write="$HOME" --landlock.fs.write=/dev --landlock.fs.execute=/usr --landlock.fs.execute="$W/bin" --landlock.enforce)
 reset
 while IFS=$'\t' read -r name res; do row "python: $name" "$res"; done < <("${LL[@]}" python3 "$HOME/ll-ops.py" "$W" 2>&1 | grep -P '\t')
 reset
