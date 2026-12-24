@@ -1,0 +1,95 @@
+name: pcp explore
+
+# Builds Performance Co-Pilot <ref> from source the way upstream CI does on a
+# plain Ubuntu VM (build/ci/platforms/ubuntu2404.yml: list-packages, Makepkgs
+# --nonrpm --ci, dpkg -i), starts pmcd and runs scripts/pcp/probe.sh: the fetch
+# status of every metric, and every pcp-<tool> next to the native tool / /proc
+# file it reimplements, on Ubuntu 22.04 (kernel 6.8), 24.04 (kernel 7.0) and
+# 24.04 arm64.  Everything lands in the artifact; a short digest in the summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: performancecopilot/pcp
+      refs:
+        description: JSON list of refs
+        default: '["main"]'
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+      script:
+        description: probe script under scripts/pcp
+        default: probe.sh
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        ref: ${{ fromJSON(inputs.refs) }}
+    name: ${{ matrix.runner }} ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ matrix.ref }}
+          path: pcp
+          fetch-depth: 1
+      - name: Dependencies
+        working-directory: pcp
+        run: |
+          echo 127.0.1.1 $(hostname --fqdn) $(hostname) | sudo tee -a /etc/hosts
+          python3 -c 'import yaml' || pip3 install pyyaml
+          sudo apt-get -y update
+          pkgs=$(qa/admin/list-packages -m -v -x cpan -x pip3 -x not4ci)
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $pkgs
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y sysstat numactl net-tools procps iproute2 stress-ng atop
+      - name: Build
+        working-directory: pcp
+        run: |
+          git log -1 --format='checked out %H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          ./Makepkgs --nonrpm --ci > ../build.log 2>&1 || { tail -80 ../build.log; exit 1; }
+          tail -5 ../build.log
+      - name: Install and start pmcd
+        working-directory: pcp
+        run: |
+          sudo dpkg -i build/deb/*.deb
+          sudo systemctl start pmcd || true
+          pmcd_wait -t 60 || sudo journalctl -u pmcd --no-pager | tail -40
+          pminfo -f pmcd.version
+      - name: Probe
+        run: |
+          . /etc/pcp.env
+          lab/scripts/pcp/${{ inputs.script }} out
+          {
+            echo "### ${{ matrix.runner }} / ${{ matrix.ref }}: kernel $(uname -r) $(uname -m)"
+            echo '```'
+            echo "metrics: $(wc -l < out/pmprobe.txt)  fetch errors: $(wc -l < out/pmprobe-errors.txt)"
+            cut -d' ' -f2- out/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
+            echo "pcp tools with errors:"; cat out/pcp-tool-errors.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: pmcd/pmda logs
+        if: always()
+        run: |
+          mkdir -p out/logs
+          sudo cp -r /var/log/pcp/pmcd out/logs/ 2>/dev/null || true
+          sudo chmod -R a+r out/logs || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pcp-${{ matrix.runner }}-${{ matrix.ref }}
+          path: out
