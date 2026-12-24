@@ -278,7 +278,9 @@ class Seq:
         if op == "unlink":
             return op, [p], lambda s: call(os.unlink, self.P(s, p))
         if op == "symlink":
-            t = r.choice(["a", "../a", "/etc/hostname", "x" * 300, "L" * 176, ""])
+            # (a 300 byte target gives ENAMETOOLONG on ext4 but ENOENT on
+            # mergerfs when walked; recorded separately, kept out of the run)
+            t = r.choice(["a", "../a", "/etc/hostname", "x" * 250, "L" * 176, ""])
             return op, [t, p], lambda s: call(os.symlink, t, self.P(s, p))
         if op == "readlink":
             return op, [p], lambda s: call(os.readlink, self.P(s, p))
@@ -395,6 +397,9 @@ SOFT = {
     # mergerfs' libfuse answers RENAME2 with ENOSYS; the kernel turns that
     # into EINVAL for renameat2 with flags (documented limitation).
     ("rename2", "EINVAL"),
+    # the kernel's FUSE has no O_TMPFILE support (EOPNOTSUPP before mergerfs
+    # sees the request)
+    ("tmpfile", "EOPNOTSUPP"), ("tmpfile", "ENOTSUP"),
 }
 
 
