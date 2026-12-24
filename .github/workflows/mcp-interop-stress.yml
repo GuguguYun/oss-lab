@@ -1,0 +1,105 @@
+name: mcp interop stress
+
+# A real MCP client (the TypeScript SDK v1, as used by Claude Desktop, VS Code, Cursor) against the
+# conformance server of another SDK over Streamable HTTP: parallel progress, parallel sampling and
+# elicitation (answers shuffled), cancellation and DELETE while the server waits for the client,
+# vanished clients, session churn. scripts/mcp-interop/stress.mjs; /proc stats of the server process.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        required: true
+      ref:
+        default: main
+      lang:
+        description: "ruby | kotlin"
+        required: true
+      threads:
+        description: "ruby: Puma max threads"
+        default: "32"
+      n:
+        default: "20"
+      scenarios:
+        description: "comma list, empty = all"
+        default: ""
+      sdk_version:
+        description: "npm @modelcontextprotocol/sdk version for the client"
+        default: "1"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: sdk
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Client
+        run: |
+          mkdir client && cd client && npm init -y >/dev/null && npm install --silent "@modelcontextprotocol/sdk@${{ inputs.sdk_version }}"
+          cp ../lab/scripts/mcp-interop/stress.mjs .
+          echo "client: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Ruby setup
+        if: ${{ inputs.lang == 'ruby' }}
+        working-directory: sdk
+        run: |
+          sudo gem install bundler -q >/dev/null 2>&1; bundle config set --local path vendor/bundle && bundle install --quiet
+          echo "sdk: ${{ inputs.repo }} $(git log -1 --format='%H %s'), ruby $(ruby -v)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Kotlin setup
+        if: ${{ inputs.lang == 'kotlin' }}
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Kotlin build
+        if: ${{ inputs.lang == 'kotlin' }}
+        working-directory: sdk
+        run: |
+          ./gradlew -q :conformance-test:installDist
+          echo "sdk: ${{ inputs.repo }} $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Start server
+        working-directory: sdk
+        run: |
+          if [ "${{ inputs.lang }}" = ruby ]; then
+            PORT=9292
+            nohup bundle exec ruby ../lab/scripts/mcp-interop/ruby-conformance-server.rb $PORT ${{ inputs.threads }} > /tmp/server.log 2>&1 &
+          else
+            PORT=3001
+            MCP_PORT=$PORT nohup conformance-test/build/install/conformance-test/bin/conformance-test > /tmp/server.log 2>&1 &
+          fi
+          for i in $(seq 1 60); do
+            pid=$(ss -ltnpH "sport = :$PORT" | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
+            [ -n "$pid" ] && break; sleep 1
+          done
+          echo "MCP_URL=http://127.0.0.1:$PORT/mcp" >> "$GITHUB_ENV"
+          echo "SERVER_PID=$pid" >> "$GITHUB_ENV"
+          echo "server pid $pid on $PORT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stress
+        working-directory: client
+        env:
+          N: ${{ inputs.n }}
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          node stress.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Server log
+        if: always()
+        run: |
+          echo '### server log (tail)' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; tail -60 /tmp/server.log | cut -c1-300 >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          wc -l /tmp/server.log; tail -200 /tmp/server.log
