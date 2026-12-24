@@ -51,7 +51,8 @@ pminfo -d ipc.shm.tot ipc.shm.rss ipc.shm.swp ipc.shm.segsz ipc.shm.max_segsz ip
 pcp ipcs -u > "$out/pcp-ipcs-u.txt" 2>&1
 pcp ipcs -l > "$out/pcp-ipcs-l.txt" 2>&1
 timeout 60 pcp atop -P MEM 1 1 > "$out/pcp-atop-MEM.txt" 2>&1
-timeout 60 atop -P MEM 1 1 > "$out/native-atop-MEM.txt" 2>&1
+TERM=dumb COLUMNS=200 LINES=60 timeout 60 pcp atop 1 1 < /dev/null > "$out/pcp-atop-screen.txt" 2>&1
+grep -E "^MEM|shrss|shswp" "$out/pcp-atop-screen.txt" | head -6 > "$out/pcp-atop-shm.txt"
 
 # what an archive keeps: 3 seconds of pmlogger, then pmdumplog
 cat > "$out/pmlogger.conf" <<'CONF'

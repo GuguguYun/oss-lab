@@ -85,7 +85,7 @@ jobs:
                 cut -d' ' -f2- $d/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
                 echo "pcp tools with errors:"; cat $d/pcp-tool-errors.txt
               fi
-              for f in env.txt digest.txt native-ipcs-u.txt pcp-ipcs-u.txt native-ipcs-l.txt pcp-ipcs-l.txt pmdumplog.txt zeroconf-archive.txt; do
+              for f in env.txt digest.txt native-ipcs-u.txt pcp-ipcs-u.txt native-ipcs-l.txt pcp-ipcs-l.txt pcp-atop-shm.txt pmdumplog.txt zeroconf-archive.txt; do
                 [ -f $d/$f ] && { echo "--- $f"; cat $d/$f; }
               done
               echo '```'
