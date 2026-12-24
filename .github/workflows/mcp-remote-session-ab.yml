@@ -1,0 +1,137 @@
+name: mcp-remote session a/b
+
+# Same runner, mcp-remote <base> and <head> (built from source with pnpm) in front of
+# scripts/mcp-bridge/upstream.mjs (TS SDK v1, stateful Streamable HTTP at /mcp), --transport http-only.
+# Four real stdio clients (TypeScript, Python, Go SDK, mcp-go) connect, list, call and quit with their
+# own shutdown sequence, <rounds> times each; battery.mjs clientGone quits during an 8 s call;
+# hold-quit.mjs closes stdin (no signal) after a handshake, with and without an 8 s call running.
+# Counted on the upstream: sessions opened, DELETEs, sessions still open 2 s later, sessions and GET
+# streams open while one client is connected, in-flight calls aborted, time from stdin EOF to exit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: punkpeye/mcp-remote
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/mcp-remote
+      head:
+        required: true
+      rounds:
+        default: "5"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - name: Build
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          corepack enable
+          for side in base head; do
+            (cd $side && pnpm install --frozen-lockfile --silent && pnpm build >/dev/null)
+            echo "$side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp ../lab/scripts/mcp-bridge/*.mjs ../lab/scripts/mcp-stdio-clients/ts-client.mjs ../lab/scripts/mcp-stdio-clients/py_client.py .
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q mcp
+          for c in go-sdk mcp-go; do
+            mkdir -p $c && cp ../lab/scripts/mcp-stdio-clients/$c/main.go $c/
+            (cd $c && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          done
+          echo "clients: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"), python mcp $(/tmp/pyc/bin/python -c 'import importlib.metadata as m; print(m.version("mcp"))'), $(cd go-sdk && go list -m github.com/modelcontextprotocol/go-sdk), $(cd mcp-go && go list -m github.com/mark3labs/mcp-go)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        working-directory: h
+        env:
+          UPSTREAM_ADMIN: http://127.0.0.1:18080
+          ADMIN: http://127.0.0.1:18080
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          EVENTS_LOG=/tmp/events.log nohup node upstream.mjs http 18080 > /tmp/upstream.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/stats >/dev/null && break; sleep 1; done
+          URL=http://127.0.0.1:18080/mcp
+          R=${{ inputs.rounds }}
+          stat() { curl -s http://127.0.0.1:18080/stats | jq -r "$1"; }
+          {
+            echo; echo "| build | client | runs | client result (last) | upstream sessions opened | DELETEs received | sessions still open 2 s later | in-flight calls aborted |"
+            echo "|---|---|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for side in base head; do
+            P="$GITHUB_WORKSPACE/$side/dist/proxy.js"
+            for c in ts py go mcpgo gone; do
+              o0=$(stat .opened); d0=$(stat .deleted); a0=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              for r in $(seq 1 $R); do
+                case $c in
+                  ts) res=$(node ts-client.mjs node $P $URL --transport http-only 2>&1 | tail -1) ;;
+                  py) res=$(/tmp/pyc/bin/python py_client.py node $P $URL --transport http-only 2>&1 | tail -1) ;;
+                  go) res=$(go-sdk/client node $P $URL --transport http-only 2>&1 | tail -1) ;;
+                  mcpgo) res=$(mcp-go/client node $P $URL --transport http-only 2>&1 | tail -1) ;;
+                  gone) res=$(SCENARIOS=clientGone node battery.mjs stdio node $P $URL --transport http-only 2>&1 | grep '^| clientGone' | cut -d'|' -f4) ;;
+                esac
+              done
+              sleep 2
+              o1=$(stat .opened); d1=$(stat .deleted); a1=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              label=$c; [ $c = gone ] && label="battery clientGone (quits during a 8 s call)"
+              echo "| $side | $label | $R | $(echo "$res" | tr '|' '/' | cut -c1-160) | $((o1-o0)) | $((d1-d0)) | $(stat .open) | $((a1-a0)) |" >> "$GITHUB_STEP_SUMMARY"
+              curl -s -X POST http://127.0.0.1:18080/admin/reset >/dev/null
+            done
+          done
+          {
+            echo; echo "hold-quit.mjs: handshake + tools/list, then stdin closed with no signal (bridge given 10 s to exit), $R runs each"
+            echo; echo "| build | case | runs ok | sessions opened per run | sessions open while connected | GET streams open while connected | DELETEs | still open 1 s after exit | in-flight calls aborted | exit after EOF (ms, each run) | exit codes |"
+            echo "|---|---|---|---|---|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for side in base head; do
+            P="$GITHUB_WORKSPACE/$side/dist/proxy.js"
+            for mode in idle slow; do
+              flag=""; [ $mode = slow ] && flag=--slow
+              a0=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              : > /tmp/hq.jsonl
+              for r in $(seq 1 $R); do node hold-quit.mjs $flag node $P $URL --transport http-only >> /tmp/hq.jsonl 2>/dev/null; done
+              sleep 1
+              a1=$(grep -c '"kind":"aborted"' /tmp/events.log 2>/dev/null || true)
+              tail -1 /tmp/hq.jsonl
+              row=$(jq -rs '[ (map(select(.ok))|length), (map(.openedByRun)|unique|join("/")), (map(.openWhileConnected)|unique|join("/")), (map(.getsWhileConnected)|unique|join("/")), (map(.deletes)|add), (map(.stillOpenAfter)|add), (map(.exitMs|tostring)|join(", ")), (map(.exitCode|tostring)|unique|join("/")) ] | @tsv' /tmp/hq.jsonl)
+              IFS=$'\t' read -r okn opened openc getsc dels still exits codes <<< "$row"
+              label="idle"; [ $mode = slow ] && label="8 s call running"
+              echo "| $side | $label | $okn/$R | $opened | $openc | $getsc | $dels | $still | $((a1-a0)) | $exits | $codes |" >> "$GITHUB_STEP_SUMMARY"
+              curl -s -X POST http://127.0.0.1:18080/admin/reset >/dev/null
+            done
+          done
+      - name: Logs
+        if: always()
+        run: tail -30 /tmp/upstream.log; tail -5 /tmp/events.log; true
