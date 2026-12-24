@@ -110,9 +110,10 @@ const scenarios = {
     },
 
     async big() {
-        const s = await connect();
+        // TypeScript SDK v1 limits: its stdio ReadBuffer takes at most 10 MiB, its HTTP server reads POST bodies up to 4 MB.
         const out = [];
-        for (const n of [65536, 1 << 20, 4 << 20, 16 << 20]) {
+        for (const n of [65536, 1 << 20, 4 << 20, 8 << 20]) {
+            const s = await connect();
             const t0 = Date.now();
             try {
                 const r = await call(s, 'big', { bytes: n }, { timeout: 60000 });
@@ -121,25 +122,21 @@ const scenarios = {
             } catch (e) {
                 out.push(`${n >> 10} KiB result: ERR ${short(e.message, 90)} after ${Date.now() - t0} ms`);
             }
+            await s.close();
         }
-        for (const n of [1 << 20, 4 << 20]) {
+        for (const n of [1 << 20, 3 << 20]) {
+            const s = await connect();
             const t0 = Date.now();
-            const v = 'é'.repeat(n / 2);
+            const v = '\u00e9'.repeat(n / 2);
             try {
                 const r = await call(s, 'echo', { text: v }, { timeout: 60000 });
                 out.push(`${n >> 10} KiB argument: ${text(r) === v ? 'ok' : 'BAD len ' + text(r).length} ${Date.now() - t0} ms`);
             } catch (e) {
                 out.push(`${n >> 10} KiB argument: ERR ${short(e.message, 90)} after ${Date.now() - t0} ms`);
             }
+            await s.close();
         }
-        let alive = 'alive';
-        try {
-            await withTimeout(call(s, 'test_simple_text', {}), 10000, 'after');
-        } catch (e) {
-            alive = 'DEAD ' + short(e.message, 60);
-        }
-        say('big', 'results of 64 KiB..16 MiB, arguments of 1 and 4 MiB', out.join('; ') + `; then ${alive}`, 'all ok');
-        await s.close();
+        say('big', 'results of 64 KiB..8 MiB, arguments of 1 and 3 MiB (UTF-8), each on a fresh connection', out.join('; '), 'all ok');
     },
 
     async progressOrder() {
@@ -148,7 +145,7 @@ const scenarios = {
         const r = await call(s, 'progress_burst', { n: 50 }, { onprogress: p => got.push(p.progress) });
         await sleep(500);
         const inOrder = got.every((v, i) => i === 0 || v > got[i - 1]);
-        say('progressOrder', '50 progress notifications, then the result', `${got.length} before/with the result, ${inOrder ? 'in order' : 'OUT OF ORDER ' + got.slice(0, 12).join(',')}; result "${short(text(r), 40)}"`, '50, in order');
+        say('progressOrder', '50 progress notifications, then the result', `${got.length} before the result, ${inOrder ? 'in order' : 'OUT OF ORDER ' + got.slice(0, 12).join(',')}; result "${short(text(r), 40)}"; client errors ${s.seen.errors.length} ${s.seen.errors[0] ?? ''}`, '50, in order');
         await s.close();
     },
 

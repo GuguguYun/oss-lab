@@ -21,8 +21,8 @@ on:
       ref:
         default: main
       sides:
-        description: "client,server"
-        default: "client,server"
+        description: "direct,client,server"
+        default: "direct,client,server"
       scenarios:
         description: "battery scenarios, comma list, empty = all"
         default: ""
@@ -100,6 +100,17 @@ jobs:
           EVENTS_LOG=/tmp/upstream-events.log nohup node upstream.mjs http 18080 > /tmp/upstream.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:18080/stats >/dev/null && break; sleep 1; done
           curl -s http://127.0.0.1:18080/stats
+      - name: Direct baseline
+        if: ${{ contains(inputs.sides, 'direct') }}
+        working-directory: h
+        env:
+          UPSTREAM_ADMIN: http://127.0.0.1:18080
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          BRIDGE_LABEL="direct: client -> Streamable HTTP upstream (no bridge)" timeout 900 node battery.mjs http http://127.0.0.1:18080/mcp | tee -a "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="direct: client -> SSE upstream (no bridge)" timeout 900 node battery.mjs sse http://127.0.0.1:18080/sse | tee -a "$GITHUB_STEP_SUMMARY"
+          BRIDGE_LABEL="direct: client -> stdio upstream (no bridge)" timeout 900 node battery.mjs stdio node $PWD/upstream.mjs stdio | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Client side
         if: ${{ contains(inputs.sides, 'client') }}
         working-directory: h
