@@ -59,7 +59,8 @@ jobs:
           ref: ${{ inputs.ref }}
       - name: Commit under test
         if: ${{ steps.pick.outputs.tasks != '' }}
-        run: echo "${{ inputs.repo }} $(git log -1 --format='%H %s') — tasks: ${{ steps.pick.outputs.tasks }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "${{ inputs.repo }} $(git log -1 --format='%H %s') — tasks: ${{ steps.pick.outputs.tasks }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-java@v5
         if: ${{ steps.pick.outputs.tasks != '' }}
         with:
