@@ -18,7 +18,7 @@ on:
       runners:
         default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
       script:
-        description: probe script under scripts/pcp
+        description: probe scripts under scripts/pcp (space separated, each writes out/<name>)
         default: probe.sh
 
 permissions:
@@ -56,7 +56,7 @@ jobs:
           sudo apt-get -y update
           pkgs=$(qa/admin/list-packages -m -v -x cpan -x pip3 -x not4ci)
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y $pkgs
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y sysstat numactl net-tools procps iproute2 stress-ng atop
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y sysstat numactl net-tools procps iproute2 stress-ng
       - name: Build
         working-directory: pcp
         run: |
@@ -66,27 +66,31 @@ jobs:
       - name: Install and start pmcd
         working-directory: pcp
         run: |
-          sudo dpkg -i build/deb/*.deb
+          # pcp-atop conflicts with the distro atop package; install everything else first
+          sudo dpkg -i build/deb/*.deb || { dpkg -l atop >/dev/null 2>&1 && sudo apt-get remove -y atop; sudo dpkg -i build/deb/*.deb; }
           sudo systemctl start pmcd || true
           pmcd_wait -t 60 || sudo journalctl -u pmcd --no-pager | tail -40
           pminfo -f pmcd.version
       - name: Probe
         run: |
           . /etc/pcp.env
-          lab/scripts/pcp/${{ inputs.script }} out
-          {
-            echo "### ${{ matrix.runner }} / ${{ matrix.ref }}: kernel $(uname -r) $(uname -m)"
-            echo '```'
-            if [ -f out/pmprobe.txt ]; then
-              echo "metrics: $(wc -l < out/pmprobe.txt)  fetch errors: $(wc -l < out/pmprobe-errors.txt)"
-              cut -d' ' -f2- out/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
-              echo "pcp tools with errors:"; cat out/pcp-tool-errors.txt
-            fi
-            for f in env.txt digest.txt native-ipcs-u.txt pcp-ipcs-u.txt native-ipcs-l.txt pcp-ipcs-l.txt pmdumplog.txt zeroconf-archive.txt; do
-              [ -f out/$f ] && { echo "--- $f"; cat out/$f; }
-            done
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.runner }} / ${{ matrix.ref }}: kernel $(uname -r) $(uname -m)" >> "$GITHUB_STEP_SUMMARY"
+          for sc in ${{ inputs.script }}; do
+            d=out/${sc%.sh}
+            lab/scripts/pcp/$sc $d
+            {
+              echo '```'
+              if [ -f $d/pmprobe.txt ]; then
+                echo "metrics: $(wc -l < $d/pmprobe.txt)  fetch errors: $(wc -l < $d/pmprobe-errors.txt)"
+                cut -d' ' -f2- $d/pmprobe-errors.txt | sort | uniq -c | sort -rn | head -20
+                echo "pcp tools with errors:"; cat $d/pcp-tool-errors.txt
+              fi
+              for f in env.txt digest.txt native-ipcs-u.txt pcp-ipcs-u.txt native-ipcs-l.txt pcp-ipcs-l.txt pmdumplog.txt zeroconf-archive.txt; do
+                [ -f $d/$f ] && { echo "--- $f"; cat $d/$f; }
+              done
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: pmcd/pmda logs
         if: always()
         run: |
