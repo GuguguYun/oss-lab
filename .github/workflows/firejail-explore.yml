@@ -1,0 +1,77 @@
+name: firejail explore
+
+# Builds firejail and runs its own test targets plus fjprobe checks (seccomp
+# default filter, memory-deny-write-execute, restrict-namespaces, protocol
+# filter, landlock) on several kernels / architectures. Upstream CI runs the
+# test targets on x86_64 ubuntu-24.04 only. See scripts/firejail/explore.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: netblue30/firejail
+      ref:
+        default: master
+      targets:
+        description: test targets (empty = all that upstream CI runs)
+        default: ""
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-26.04","ubuntu-22.04-arm","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: fj
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc make libapparmor-dev libselinux1-dev expect xzdec bridge-utils bubblewrap python3 wget > /dev/null
+          echo "runner ${{ matrix.runner }}, kernel $(uname -srm), firejail $(git -C fj log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build and install
+        working-directory: fj
+        run: |
+          ./configure --prefix=/usr --enable-apparmor --enable-selinux --enable-chroot > ../configure.log 2>&1 || { tail -50 ../configure.log; cat config.log | tail -50; exit 1; }
+          make -j"$(nproc)" > ../build.log 2>&1 || { tail -60 ../build.log; exit 1; }
+          sudo make install > ../install.log 2>&1 || { tail -40 ../install.log; exit 1; }
+          firejail --version | head -3
+          make lab-setup || true
+      - name: Explore
+        run: bash lab/scripts/firejail/explore.sh "$PWD/fj" "$PWD/out-${{ matrix.runner }}" ${{ inputs.targets }}
+      - name: Summary
+        if: always()
+        run: |
+          o=out-${{ matrix.runner }}
+          {
+            echo "### ${{ matrix.runner }}"; echo; echo '```'; cat $o/env.txt; echo '```'; echo
+            echo "#### test targets"; echo '```'; column -t -s $'\t' $o/tests.tsv | cut -c1-250; echo '```'
+            echo "#### probes"; echo '```'; column -t -s $'\t' $o/probes.tsv; echo '```'
+            echo "#### landlock (sandbox / outside)"; echo '```'; paste $o/landlock.tsv $o/landlock-outside.tsv | cut -f2,3,6; cat $o/landlock.err | tail -5; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firejail-${{ matrix.runner }}
+          path: |
+            out-*
+            fj/test/*/*.log
+            *.log
