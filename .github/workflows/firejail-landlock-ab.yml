@@ -1,0 +1,84 @@
+name: firejail landlock A/B
+
+# Installs firejail base and head one after the other on the same runner and
+# runs rename/link checks inside `--landlock.enforce` sandboxes.
+# See scripts/firejail/ab-landlock.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: netblue30/firejail
+      base_ref:
+        default: master
+      head_repo:
+        default: GuguguYun/firejail
+      head_ref:
+        required: true
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc make python3 git libglib2.0-bin > /dev/null
+          {
+            echo "runner: ${{ matrix.runner }}, kernel $(uname -srm), $(. /etc/os-release; echo $PRETTY_NAME)"
+            echo "Landlock ABI: $(python3 -c 'import ctypes; l=ctypes.CDLL(None); print(l.syscall(444, None, 0, 1))')"
+            echo "linux/landlock.h defines LANDLOCK_ACCESS_FS_REFER: $(grep -c 'define LANDLOCK_ACCESS_FS_REFER' /usr/include/linux/landlock.h)"
+            echo "base: $(git -C base log -1 --format='%H %s')"
+            echo "head: $(git -C head log -1 --format='%H %s')"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          diff -u base/src/firejail/landlock.c head/src/firejail/landlock.c || true
+      - name: A/B
+        run: |
+          set +e
+          printf 'side\tcheck\tresult\n' > ab.tsv
+          bash lab/scripts/firejail/ab-landlock.sh base "$PWD/base" "$PWD/ab.tsv"
+          bash lab/scripts/firejail/ab-landlock.sh head "$PWD/head" "$PWD/ab.tsv"
+          python3 - ab.tsv >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys, collections
+          rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[1])][1:]
+          d = collections.OrderedDict()
+          for side, check, res in rows:
+              d.setdefault(check, {})[side] = res
+          print("\n| check | base | head |\n|---|---|---|")
+          for c, v in d.items():
+              print(f"| {c} | {v.get('base','-').replace('|','/')} | {v.get('head','-').replace('|','/')} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: firejail-landlock-ab-${{ matrix.runner }}
+          path: |
+            ab.tsv
+            *.log
