@@ -1,0 +1,94 @@
+name: bcc libbpf-tools explore
+
+# Builds <repo>@<ref> libbpf-tools (plain, and with ASan+UBSan) on the runner
+# and runs every tool as root while a known workload runs (exec, open, stat,
+# signals, mounts, TCP over IPv4/IPv6, direct I/O on a loop device and the root
+# fs, sleeps, futex contention, an OOM kill, an md raid1 flush, a leaking
+# program). See scripts/bcc/explore.sh and scripts/bcc/wl.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: iovisor/bcc
+      ref:
+        default: master
+      cases:
+        description: regex of case names (empty = all)
+        default: ""
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [plain, asan]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: cur
+          submodules: recursive
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang llvm libelf-dev zlib1g-dev mdadm bc gcc > /dev/null
+          {
+            echo "cur: $(git -C cur log -1 --format='%H %s')"
+            echo "kernel: $(uname -r)"
+            echo "btf: $(stat -c %s /sys/kernel/btf/vmlinux 2>&1)"
+            echo "clang: $(clang --version | head -1)"
+            echo "cargo: $(cargo --version 2>&1)"
+            echo "build: ${{ matrix.build }}"
+            echo "cpus: $(nproc)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          set -e
+          export ASAN_OPTIONS=detect_leaks=0
+          extra=()
+          if [ "${{ matrix.build }}" = asan ]; then
+            extra=(EXTRA_CFLAGS="-fsanitize=address,undefined -fsanitize-recover=all -fno-omit-frame-pointer -Wno-error" EXTRA_LDFLAGS="-fsanitize=address,undefined")
+          fi
+          time make -C cur/libbpf-tools -j"$(nproc)" "${extra[@]}" > build.log 2>&1 || { tail -80 build.log; exit 1; }
+          tail -5 build.log
+          ls cur/libbpf-tools | grep -c . || true
+      - name: Prepare workload
+        run: |
+          sudo mkdir -p /tmp/bccw
+          # compiles /tmp/bccw/leaker (used by the memleak case) and runs it once
+          sudo env WL_DIR=/tmp/bccw timeout 30 python3 lab/scripts/bcc/wl.py leak
+          ls -l /tmp/bccw/leaker
+      - name: Explore
+        run: |
+          bash lab/scripts/bcc/explore.sh cur/libbpf-tools out "${{ inputs.cases }}"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.build }}"
+            echo
+            head -1 out/summary.tsv | sed 's/\t/ | /g; s/^/| /; s/$/ |/'
+            head -1 out/summary.tsv | sed 's/[^\t]*/---/g; s/\t/ | /g; s/^/| /; s/$/ |/'
+            tail -n +2 out/summary.tsv | sed 's/|/\\|/g; s/\t/ | /g; s/^/| /; s/$/ |/'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bcc-explore-${{ matrix.build }}
+          path: out
