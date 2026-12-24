@@ -11,6 +11,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { CreateMessageRequestSchema, ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { readFileSync, readdirSync } from 'node:fs';
 
+process.on('unhandledRejection', e => console.error('unhandled rejection:', String(e?.message ?? e).slice(0, 200)));
 const URL_ = process.env.MCP_URL;
 const PID = process.env.SERVER_PID;
 const N = +(process.env.N ?? 20);
@@ -106,7 +107,7 @@ const scenarios = {
         const res = await Promise.allSettled(
             [...Array(N)].map(async (_, i) => {
                 const r = await s.client.callTool({ name: 'test_sampling', arguments: { prompt: `p${i}` } }, undefined, { timeout: 30000 });
-                return text(r)?.includes(`echo:p${i} `) ? 'own answer' : 'WRONG: ' + text(r);
+                return new RegExp(`echo:p${i}(?![0-9])`).test(text(r) ?? '') ? 'own answer' : 'WRONG: ' + text(r);
             })
         );
         const tally = {};
@@ -146,7 +147,7 @@ const scenarios = {
                 const r = await Promise.allSettled(
                     [...Array(K)].map(async (_, k) => {
                         const r = await s.client.callTool({ name: 'test_sampling', arguments: { prompt: `s${m}k${k}` } }, undefined, { timeout: 30000 });
-                        return text(r)?.includes(`echo:s${m}k${k} `) ? 'own answer' : 'WRONG: ' + text(r);
+                        return new RegExp(`echo:s${m}k${k}(?![0-9])`).test(text(r) ?? '') ? 'own answer' : 'WRONG: ' + text(r);
                     })
                 );
                 await s.transport.terminateSession().catch(() => {});
@@ -207,17 +208,46 @@ const scenarios = {
         const outcomes = {};
         for (let i = 0; i < R; i++) {
             const s = await connect({ sampling: () => new Promise(() => {}) });
-            const p = s.client.callTool({ name: 'test_sampling', arguments: { prompt: `x${i}` } }, undefined, { timeout: 20000 });
+            let t0 = Date.now();
+            const p = withTimeout(s.client.callTool({ name: 'test_sampling', arguments: { prompt: `x${i}` } }, undefined, { timeout: 20000 }), 25000, 'call').then(r => 'resolved ' + text(r)?.slice(0, 60), e => 'rejected ' + String(e?.message ?? e).slice(0, 70));
             await sleep(400);
-            const t0 = Date.now();
+            t0 = Date.now();
             await s.transport.terminateSession().catch(e => (outcomes['DELETE failed ' + e.message] = 1));
-            const k0 = await withTimeout(p, 20000, 'call').then(r => 'resolved ' + text(r)?.slice(0, 60), e => 'rejected ' + String(e?.message ?? e).slice(0, 70));
+            const k0 = await p;
             const k = k0 + ` (${Date.now() - t0 < 5000 ? '<5s' : '>=5s'})`;
             outcomes[k] = (outcomes[k] ?? 0) + 1;
             await s.client.close();
         }
         await sleep(1000);
         say('deleteDuringSampling', `${R} sessions DELETEd while a tool call waits for sampling`, `${JSON.stringify(outcomes)}; ${before} -> ${stat()}; ${await health('after')}`, 'pending call ends promptly; still serves');
+    },
+
+    // A tool call that needs sampling, made as soon as connect() returns, vs. after a 1 s pause.
+    async earlyCall() {
+        const R = Math.max(5, N);
+        const res = { early: {}, late: {} };
+        for (const [kind, pause] of [['early', 0], ['late', 1000]]) {
+            for (let i = 0; i < R; i++) {
+                const s = await connect({ delay: 0 });
+                if (pause) await sleep(pause);
+                const prog = [];
+                const k = await s.client
+                    .callTool({ name: 'test_sampling', arguments: { prompt: `e${i}` } }, undefined, { timeout: 8000 })
+                    .then(r => (new RegExp(`echo:e${i}(?![0-9])`).test(text(r) ?? '') ? 'sampling ok' : 'WRONG ' + text(r)), e => 'sampling ERR ' + String(e?.message ?? e).slice(0, 50));
+                res[kind][k] = (res[kind][k] ?? 0) + 1;
+                const s2 = await connect();
+                if (pause) await sleep(pause);
+                const k2 = await s2.client
+                    .callTool({ name: 'test_tool_with_progress', arguments: {} }, undefined, { onprogress: p => prog.push(p.progress), timeout: 8000 })
+                    .then(() => 'progress ' + prog.join('/'), e => 'progress ERR ' + String(e?.message ?? e).slice(0, 50));
+                res[kind][k2] = (res[kind][k2] ?? 0) + 1;
+                for (const x of [s, s2]) {
+                    await x.transport.terminateSession().catch(() => {});
+                    await x.client.close();
+                }
+            }
+        }
+        say('earlyCall', `${R} x (test_sampling, test_tool_with_progress) on a fresh session, right after connect() vs 1 s later`, JSON.stringify(res), 'same either way');
     },
 
     // Sessions that open, call and DELETE: the server must give everything back.
@@ -238,6 +268,8 @@ const scenarios = {
         }
         await sleep(3000);
         const mid = stat();
+        await sleep(32000);
+        const mid2 = stat();
         // and the same number that never send DELETE
         for (let i = 0; i < S; i++) {
             try {
@@ -249,7 +281,9 @@ const scenarios = {
             }
         }
         await sleep(3000);
-        say('churn', `${S} sessions open/call/DELETE, then ${S} open/call/close without DELETE`, `failures ${fails}; ${before} -> after DELETEd ${mid} -> after abandoned ${stat()}`, 'flat after DELETE');
+        const after = stat();
+        await sleep(32000);
+        say('churn', `${S} sessions open/call/DELETE, then ${S} open/call/close without DELETE`, `failures ${fails}; ${before} -> 3 s after the DELETEs ${mid} -> 35 s after ${mid2} -> 3 s after the abandoned ones ${after} -> 35 s after ${stat()}`, 'flat after DELETE');
     },
 
     // Many tool calls with progress at once over many sessions, to look for lost or misrouted progress.
