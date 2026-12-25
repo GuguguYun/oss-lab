@@ -366,6 +366,38 @@ def completions_stream():
     return (not problems), f"text={text!r} {len(chunks)} chunks problems={problems}"
 
 
+def stream_back_to_back():
+    """Alternate a long and a short streamed reply back to back (and KoboldAI streams) and compare every
+    stream with its non-streaming reference: a reader that starts before the new generation reset the
+    shared buffer would show the previous reply's text, an empty text or a wrong finish."""
+    jobs = [("Write three sentences about the moon.", 64), ("Say OK.", 8), (COUNT, 24), ("Reply with the single word yes.", 8)]
+    ref = {}
+    for p, mt in jobs:
+        r = oc.chat.completions.create(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=9)
+        ref[p] = (r.choices[0].message.content or "", r.choices[0].finish_reason)
+    bad, n = [], 0
+    for rnd in range(8):
+        for p, mt in jobs:
+            chunks = collect_stream(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=9)
+            problems, text, fin, _ = stream_checks(chunks, False)
+            n += 1
+            if problems or (text, fin) != ref[p]:
+                bad.append((rnd, p[:20], text[:60], fin, ref[p][0][:60], ref[p][1], problems[:2]))
+    kbad, kn = [], 0
+    kref = httpx.post(BASE + "/api/v1/generate", json={"prompt": "1, 2, 3,", "max_length": 12, "temperature": 0}, timeout=120).json()["results"][0]["text"]
+    for _ in range(8):
+        httpx.post(BASE + "/api/v1/generate", json={"prompt": "Once upon a time", "max_length": 48, "temperature": 0}, timeout=120)
+        toks = []
+        with httpx.stream("POST", BASE + "/api/extra/generate/stream", json={"prompt": "1, 2, 3,", "max_length": 12, "temperature": 0}, timeout=120) as r:
+            for line in r.iter_lines():
+                if line.startswith("data:"):
+                    toks.append(json.loads(line[5:]).get("token", ""))
+        kn += 1
+        if "".join(toks) != kref:
+            kbad.append(("".join(toks)[:60], kref[:60]))
+    return (not bad and not kbad), f"chat {len(bad)}/{n} streams differ from the non-streaming reply; kobold {len(kbad)}/{kn}; sample={bad[:3]} {kbad[:2]}"
+
+
 # ---------------------------------------------------------------- disconnect / concurrency
 def baseline_latency():
     t0 = time.time()
@@ -844,6 +876,7 @@ CHECKS = [
     ("chat_stream", chat_stream),
     ("chat_stream_length", chat_stream_length),
     ("chat_stream_stop", chat_stream_stop),
+    ("stream_back_to_back", stream_back_to_back),
     ("chat_logprobs", chat_logprobs),
     ("chat_json_schema", chat_json_schema),
     ("chat_json_object", chat_json_object),
