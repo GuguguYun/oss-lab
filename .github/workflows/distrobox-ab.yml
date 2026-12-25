@@ -1,0 +1,114 @@
+name: distrobox A/B
+
+# Same-runner A/B of two distrobox versions (default: the 1.8.2.6 shell
+# release vs the Go rewrite on main). Both are driven through the same real
+# operations (create / enter / export / generate-entry / list / stop / rm /
+# assemble / ephemeral / rootful, flag variants, signals sent to the
+# distrobox process) by scripts/distrobox/ab.sh; scripts/distrobox/report.py
+# compares rc, stdout, stderr and the created containers' inspect output.
+
+on:
+  workflow_dispatch:
+    inputs:
+      a_repo:
+        default: 89luca89/distrobox
+      a_ref:
+        description: version A (shell release by default)
+        default: 1.8.2.6
+      a_kind:
+        description: "shell = run scripts from the checkout; go = make install"
+        default: shell
+      b_repo:
+        default: 89luca89/distrobox
+      b_ref:
+        default: main
+      b_kind:
+        default: go
+      images:
+        default: '["docker.io/library/alpine:latest","docker.io/library/fedora:latest","docker.io/library/ubuntu:24.04","docker.io/library/debian:stable","docker.io/library/archlinux:latest"]'
+      cms:
+        default: '["podman","docker"]'
+      runner:
+        default: ubuntu-24.04
+      parts:
+        default: basic enter signals export list variants dryrun assemble ephemeral root
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.images) }}
+        cm: ${{ fromJSON(inputs.cms) }}
+    name: ${{ matrix.cm }} ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.a_repo }}
+          ref: ${{ inputs.a_ref }}
+          path: srcA
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.b_repo }}
+          ref: ${{ inputs.b_ref }}
+          path: srcB
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        if: inputs.a_kind == 'go' || inputs.b_kind == 'go'
+        with:
+          go-version-file: ${{ inputs.b_kind == 'go' && 'srcB/go.mod' || 'srcA/go.mod' }}
+          cache: false
+      - name: Install both versions
+        run: |
+          set -e
+          inst() { # inst <src> <kind> <label>
+            if [ "$2" = go ]; then
+              make -C "$1" install PREFIX="$HOME/dbx$3" > "build$3.log" 2>&1 || { tail -50 "build$3.log"; exit 1; }
+              echo "$HOME/dbx$3/bin/distrobox"
+            else
+              mkdir -p "$HOME/dbx$3/bin"
+              cp "$1"/distrobox* "$HOME/dbx$3/bin/"
+              echo "$HOME/dbx$3/bin/distrobox"
+            fi
+          }
+          echo "DBXA=$(inst srcA ${{ inputs.a_kind }} 1)" >> "$GITHUB_ENV"
+          echo "DBXB=$(inst srcB ${{ inputs.b_kind }} 2)" >> "$GITHUB_ENV"
+          {
+            echo "### versions"
+            echo '```'
+            echo "A ${{ inputs.a_repo }}@${{ inputs.a_ref }} = $(git -C srcA rev-parse HEAD)"
+            echo "B ${{ inputs.b_repo }}@${{ inputs.b_ref }} = $(git -C srcB rev-parse HEAD)"
+            "$HOME/dbx1/bin/distrobox" --version 2>&1 | head -2
+            "$HOME/dbx2/bin/distrobox" --version 2>&1 | head -2
+            echo "kernel $(uname -r); $(podman --version); $(docker --version)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pull image
+        run: ${{ matrix.cm }} pull "${{ matrix.image }}" > /dev/null
+      - name: Run A
+        run: scripts/distrobox/ab.sh 1 "$DBXA" "${{ matrix.image }}" "${{ matrix.cm }}" out/A "${{ inputs.parts }}"
+      - name: Run B
+        run: scripts/distrobox/ab.sh 2 "$DBXB" "${{ matrix.image }}" "${{ matrix.cm }}" out/B "${{ inputs.parts }}"
+      - name: Report
+        if: always()
+        run: |
+          python3 scripts/distrobox/report.py out/A A out/B B "${{ matrix.image }}" "${{ matrix.cm }}" > report.md || true
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          cp report.md out/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ab-${{ matrix.cm }}-${{ strategy.job-index }}
+          path: out/
+          if-no-files-found: ignore
