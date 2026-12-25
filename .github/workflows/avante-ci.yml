@@ -2,8 +2,9 @@ name: avante ci
 
 # Copy of avante.nvim's CI for a branch of any fork: .github/workflows/tests.yaml (build the
 # native libraries, Lua tests, Rust tests, ACP and LLM native integration tests on Linux and
-# macOS, Windows build) and .github/workflows/pre-commit.yaml (StyLua, luacheck, Lua annotation
-# check, Lua typecheck, clippy, ruff, pyright, ...). The steps of the shared
+# macOS, Windows build), .github/workflows/pre-commit.yaml (StyLua, luacheck, Lua annotation
+# check, Lua typecheck, clippy, ruff, pyright, ...) and .github/workflows/vimdoc.yaml (doc/avante.txt
+# must match `make docgen`; the diff is uploaded as an artifact so it can be applied). The steps of the shared
 # .github/actions/build and install-nix actions are inlined because they check out the
 # workflow's own repository.
 
@@ -134,3 +135,40 @@ jobs:
         run: nix develop .#ci --command make rag-venv
       - name: Run pre-commit
         run: nix develop .#ci --command make pre-commit
+
+  check-docgen:
+    name: Check generated docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Checked out
+        run: |
+          echo "- docgen: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+          extra-conf: |
+            extra-substituters = https://avante-nvim.cachix.org
+            extra-trusted-public-keys = avante-nvim.cachix.org-1:bxXX3jAkVDlvhLePyKfznp+rsvUpKm0onR8j0BuUKkA=
+            accept-flake-config = true
+      - name: Generate docs and check for duplicated tags
+        run: nix shell .#vimcats .#neovim-unwrapped --command make docgen
+      - name: Keep the diff
+        if: always()
+        run: git diff -- doc/avante.txt > /tmp/docgen.patch; wc -l /tmp/docgen.patch
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: docgen-patch
+          path: /tmp/docgen.patch
+      - name: Check docs are up to date
+        run: |
+          if ! git diff --quiet -- doc/avante.txt; then
+            echo "::error file=doc/avante.txt::doc/avante.txt is out of date. Run 'make docgen' and commit the result."
+            git --no-pager diff -- doc/avante.txt
+            exit 1
+          fi
