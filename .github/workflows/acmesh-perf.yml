@@ -81,7 +81,7 @@ jobs:
           name: perf-${{ matrix.runner }}
           path: |
             out/*/summary.txt
-            mix/*/summary.txt
+            mix/
             prof/*/execs.txt
             prof/*/functions.txt
             env.txt
