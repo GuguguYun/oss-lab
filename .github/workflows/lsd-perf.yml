@@ -53,7 +53,12 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update -q >/dev/null
-          sudo apt-get install -y -q strace hyperfine acl valgrind >/dev/null
+          for p in strace hyperfine acl valgrind; do sudo apt-get install -y -q $p >/dev/null 2>&1 || echo "apt: no $p"; done
+          if ! command -v hyperfine >/dev/null; then
+            curl -sSL -o /tmp/hyperfine.deb "https://github.com/sharkdp/hyperfine/releases/download/v1.19.0/hyperfine_1.19.0_$(dpkg --print-architecture).deb"
+            sudo dpkg -i /tmp/hyperfine.deb >/dev/null
+          fi
+          hyperfine --version
           sudo apt-get install -y -q eza >/dev/null 2>&1 || echo "eza not available"
           uname -r | sed 's/^/- kernel: /' >> "$GITHUB_STEP_SUMMARY"
           lscpu | grep -E 'Model name|^CPU\(s\)' | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
