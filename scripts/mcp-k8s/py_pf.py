@@ -17,12 +17,17 @@ async def main():
                     reach = "yes" if urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).status == 200 else "no"
                 except Exception:
                     reach = "no"
-                out = f"port_forward {'ERROR: ' + text[:90] if res.isError else 'ok'}; reachable during session: {reach}"
+                is_error = getattr(res, "is_error", None)
+                if is_error is None:
+                    is_error = getattr(res, "isError", False)
+                out = f"port_forward {'ERROR: ' + text[:90] if is_error else 'ok'}; reachable during session: {reach}"
             t0 = time.time()
         return out, t0
 try:
     out, t0 = asyncio.run(asyncio.wait_for(main(), 90))
     out += f"; close took {int((time.time() - t0) * 1000)} ms"
 except BaseException as e:
+    while isinstance(e, BaseExceptionGroup) and e.exceptions:
+        e = e.exceptions[0]
     out = f"FAILED: {type(e).__name__}: {str(e)[:140]}"
 print(out)
