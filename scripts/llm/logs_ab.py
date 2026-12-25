@@ -159,6 +159,72 @@ def sql(sides, user, cmds):
     return md
 
 
+def fresh_user(user):
+    "A throwaway copy of the user directory, so a run that logs leaves the original alone."
+    import shutil
+
+    d = pathlib.Path(tempfile.mkdtemp(prefix="llmrun-"))
+    for name in ("logs.db", "extra-openai-models.yaml"):
+        shutil.copy(user / name, d / name)
+    return d
+
+
+def cont(sides, user, longest, rounds, runs, fake_log, chat_lines):
+    """Continue the longest conversation: `llm --cid X prompt` (one process per turn)
+    and `llm chat --cid X` fed several lines (client time between requests), sides
+    alternated, every run on a fresh copy of logs.db. Needs the fake server."""
+    prompt = ["--cid", longest, "one more question " + "lorem ipsum " * 20]
+    walls = {s: [] for s in sides}
+    gaps = {s: [] for s in sides}
+    sqls, stored = {}, {}
+    import sqlite3
+
+    for s, exe in sides.items():
+        f = tempfile.mktemp()
+        u = fresh_user(user)
+        _, p = run(exe, prompt, env_for(u, f))
+        assert p.returncode == 0, p.stderr.decode()[-2000:]
+        sqls[s] = pathlib.Path(f).read_text().split()[-1]
+        db = sqlite3.connect(u / "logs.db")
+        stored[s] = (
+            db.execute("select hash, parent_hash, role, provider_metadata from messages order by hash").fetchall(),
+            db.execute("select message_hash, position, type, tool_name, text, payload from parts order by message_hash, position").fetchall(),
+            db.execute("select parent_message_hash, tip_message_hash, model from turns order by id").fetchall(),
+        )
+    same_store = len({repr(v) for v in stored.values()}) == 1
+    lines = "".join(f"chat line {i} " + "lorem ipsum " * 20 + "\n" for i in range(chat_lines)) + "quit\n"
+    for _ in range(rounds):
+        for s, exe in sides.items():
+            xs = []
+            for _ in range(runs):
+                u = fresh_user(user)
+                dt, p = run(exe, prompt, env_for(u))
+                assert p.returncode == 0, p.stderr.decode()[-2000:]
+                xs.append(dt)
+            walls[s].append(st.median(xs))
+            u = fresh_user(user)
+            offset = pathlib.Path(fake_log).stat().st_size
+            p = subprocess.run([exe, "chat", "--cid", longest], env=env_for(u), input=lines.encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert p.returncode == 0, p.stderr.decode()[-2000:]
+            with open(fake_log) as fh:
+                fh.seek(offset)
+                ts = [json.loads(x)["t"] for x in fh.read().splitlines() if '"/v1/chat/completions"' in x]
+            gaps[s].append(st.median([(b - a) * 1000 for a, b in zip(ts, ts[1:])]))
+    md = [f"\n## continue the longest conversation ({rounds} rounds, sides alternated, fresh copy of logs.db per run)\n",
+          "| measure | " + " | ".join(sides) + " | change |", "|---|" + "---|" * (len(sides) + 1)]
+    for label, d in ((f"`llm --cid <longest> ...` wall ms, median of {runs} per round", walls),
+                     (f"`llm chat --cid <longest>` fed {chat_lines} lines: ms between requests, median per round", gaps)):
+        meds = [st.median(d[s]) for s in sides]
+        md.append(f"| {label} | " + " | ".join(f"{st.median(d[s]):.1f} ({min(d[s]):.1f}-{max(d[s]):.1f})" for s in sides)
+                  + f" | {100 * (meds[-1] - meds[0]) / meds[0]:+.0f}% |")
+    md.append("| `llm --cid <longest> ...` SQL statements | " + " | ".join(sqls[s] for s in sides) + " | |")
+    counts = " / ".join(f"{len(stored[s][0])} messages, {len(stored[s][1])} parts, {len(stored[s][2])} turns" for s in sides)
+    md.append(f"\nAfter one `llm --cid` turn on each side, messages, parts and turn links are "
+              f"{'identical' if same_store else '**DIFFERENT**'} ({counts}).")
+    return md, {"walls": walls, "gaps": gaps, "sql": sqls, "same_store": same_store}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--side", action="append", required=True, help="label=path/to/llm (base first)")
@@ -167,12 +233,14 @@ def main():
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--cmds", default="")
+    ap.add_argument("--fake-log", default="")
+    ap.add_argument("--chat-lines", type=int, default=20)
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     sides = dict(x.split("=", 1) for x in a.side)
     user = pathlib.Path(a.user)
     longest = None
-    if "{longest}" in a.cmds:
+    if "{longest}" in a.cmds or "cont" in a.phases:
         import sqlite3
 
         longest = sqlite3.connect(user / "logs.db").execute(
@@ -188,6 +256,11 @@ def main():
         m, raw = timing(sides, user, cmds, a.rounds, a.runs)
         md += m
         pathlib.Path(a.out + "-time.json").write_text(json.dumps(raw))
+    if "cont" in a.phases:
+        m, raw = cont(sides, user, longest, a.rounds, a.runs, a.fake_log, a.chat_lines)
+        md += m
+        rc = rc or not raw["same_store"]
+        pathlib.Path(a.out + "-cont.json").write_text(json.dumps(raw))
     pathlib.Path(a.out + ".md").write_text("\n".join(md) + "\n")
     print("\n".join(md))
     sys.exit(1 if rc else 0)
