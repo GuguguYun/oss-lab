@@ -10,6 +10,7 @@ for m in $mods; do
   echo
   echo "- total openat under node_modules: $(grep -v ENOENT /tmp/imp.trace | grep -c 'node_modules/')  (ENOENT probes: $(grep -c ENOENT /tmp/imp.trace))"
   echo "- connect() calls: $(grep -c 'connect(' /tmp/imp.trace)"
+  grep 'connect(' /tmp/imp.trace | grep -o 'sa_family=[A-Z_0-9]*\|sin6\?_port=htons([0-9]*)\|inet_addr("[^"]*")\|sun_path="[^"]*"\|inet_pton([^)]*)' | paste -sd' ' | fold -w 300 | sed 's/^/  - /'
   echo
   echo '| package | files opened |'
   echo '|---|---|'
@@ -31,3 +32,33 @@ for m in "@opentelemetry/api" "@opentelemetry/sdk-trace-node" "@opentelemetry/sd
   med=$(printf '%s\n' "${ts[@]}" | sort -n | sed -n 6p)
   echo "| $m | $med |"
 done
+
+echo
+echo "### cold start: new node process -> import -> one generateText against the fake server -> exit (median of 11, ms)"
+echo
+cat > cold-ai.mjs <<'JS'
+const { generateText } = await import("ai");
+const { createOpenAI } = await import("@ai-sdk/openai");
+const model = createOpenAI({ baseURL: "http://127.0.0.1:18080/v1", apiKey: "fake" }).chat("fake-model");
+await generateText({ model, prompt: "hi" });
+process.exit(0);
+JS
+cat > cold-volt.mjs <<'JS'
+const { Agent } = await import("@voltagent/core");
+const { createOpenAI } = await import("@ai-sdk/openai");
+const model = createOpenAI({ baseURL: "http://127.0.0.1:18080/v1", apiKey: "fake" }).chat("fake-model");
+const agent = new Agent({ name: "a", instructions: "You are helpful.", model, memory: false });
+await agent.generateText("hi");
+process.exit(0);
+JS
+echo '| script | ms |'
+echo '|---|---|'
+for f in cold-ai.mjs cold-volt.mjs; do
+  ts=()
+  for i in $(seq 11); do s=$(date +%s%N); node $f >/dev/null 2>/tmp/cold.err || { cat /tmp/cold.err | tail -5; break; }; e=$(date +%s%N); ts+=($(( (e - s) / 1000000 ))); done
+  echo "| $f | $(printf '%s\n' "${ts[@]}" | sort -n | sed -n 6p) |"
+done
+strace -f -qq -e trace=connect -o /tmp/cold.trace node cold-volt.mjs >/dev/null 2>&1
+echo
+echo "- connect() during cold-volt.mjs: $(grep -c 'connect(' /tmp/cold.trace)"
+grep 'connect(' /tmp/cold.trace | grep -o 'sin6\?_port=htons([0-9]*)\|inet_addr("[^"]*")\|sun_path="[^"]*"' | sort | uniq -c | sed 's/^/  - /'
