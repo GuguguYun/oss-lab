@@ -43,7 +43,7 @@ jobs:
       - name: Install
         run: |
           echo "- ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
-          pip install -q ./target
+          pip install -q ./target/lightrag-cli ./target
           pip freeze | grep -i -E "^(lightrag|lightrag-hku|nano-vectordb|networkx|numpy|tiktoken)=" | tee -a "$GITHUB_STEP_SUMMARY"
           python -I -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')" || true
       - name: Runs
