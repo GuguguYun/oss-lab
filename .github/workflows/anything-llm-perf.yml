@@ -43,6 +43,9 @@ jobs:
         with:
           node-version: '22'
       - name: Build
+        env:
+          # @vscode/ripgrep's postinstall downloads its binary through the GitHub API
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           mkdir -p bin
           (cd lab/scripts/scan11-gw && go build -o ../../../bin/fakellm ./fakellm && go build -o ../../../bin/loadgen ./loadgen)
