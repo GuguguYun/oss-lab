@@ -641,7 +641,75 @@ def r_stream():
 def r_incomplete():
     r = oc.responses.create(model=MODEL, input=COUNT, max_output_tokens=5, temperature=0)
     ok = r.status == "incomplete" and r.incomplete_details and r.incomplete_details.reason == "max_output_tokens"
-    return ok, f"status={r.status} incomplete={r.incomplete_details}"
+    items = [(o.type, getattr(o, "status", None)) for o in r.output]
+    return ok, f"status={r.status} incomplete={r.incomplete_details} items={items} text={r.output_text!r}"
+
+
+def _responses_sse(body):
+    """POST /v1/responses with stream=true and return the list of (event, data) pairs."""
+    evs = []
+    with httpx.stream("POST", BASE + "/v1/responses", json={**body, "stream": True, "model": MODEL}, timeout=300) as r:
+        name = None
+        for line in r.iter_lines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data = line[5:].strip()
+                evs.append((name, json.loads(data) if data and data != "[DONE]" else data))
+    return evs
+
+
+def _terminal(evs):
+    terms = [(n, d) for n, d in evs if n in ("response.completed", "response.incomplete", "response.failed")]
+    if len(terms) != 1:
+        return None, None, f"{len(terms)} terminal events {[n for n, _ in terms]}"
+    n, d = terms[0]
+    resp = d.get("response", {})
+    return n, resp, ""
+
+
+def r_stream_incomplete():
+    evs = _responses_sse({"input": COUNT, "max_output_tokens": 5, "temperature": 0})
+    n, resp, err = _terminal(evs)
+    if err:
+        return False, err
+    items = [(o.get("type"), o.get("status")) for o in resp.get("output", [])]
+    done_items = [d["item"].get("status") for e, d in evs if e == "response.output_item.done"]
+    ok = (n == "response.incomplete" and resp.get("status") == "incomplete"
+          and (resp.get("incomplete_details") or {}).get("reason") == "max_output_tokens")
+    return ok, f"terminal={n} status={resp.get('status')} incomplete_details={resp.get('incomplete_details')} items={items} output_item.done={done_items}"
+
+
+def r_stream_complete():
+    evs = _responses_sse({"input": "Say OK.", "max_output_tokens": 64, "temperature": 0})
+    n, resp, err = _terminal(evs)
+    if err:
+        return False, err
+    ok = n == "response.completed" and resp.get("status") == "completed" and resp.get("incomplete_details") is None
+    return ok, f"terminal={n} status={resp.get('status')} incomplete_details={resp.get('incomplete_details')}"
+
+
+R_WEATHER = {"type": "function", "name": "get_weather", "description": "Get the current weather for a city",
+             "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}
+
+
+def r_tools_complete():
+    r = oc.responses.create(model=MODEL, input="What is the weather in Paris?", tools=[R_WEATHER], tool_choice="required",
+                            max_output_tokens=200, temperature=0)
+    calls = [o for o in r.output if o.type == "function_call"]
+    ok = r.status == "completed" and calls and calls[0].name == "get_weather" and "city" in json.loads(calls[0].arguments)
+    return ok, f"status={r.status} incomplete={r.incomplete_details} output={[(o.type, getattr(o, 'status', None)) for o in r.output]}"
+
+
+def r_tools_stream_complete():
+    evs = _responses_sse({"input": "What is the weather in Paris?", "tools": [R_WEATHER], "tool_choice": "required",
+                          "max_output_tokens": 200, "temperature": 0})
+    n, resp, err = _terminal(evs)
+    if err:
+        return False, err
+    calls = [o for o in resp.get("output", []) if o.get("type") == "function_call"]
+    ok = n == "response.completed" and resp.get("status") == "completed" and bool(calls)
+    return ok, f"terminal={n} status={resp.get('status')} calls={[(c.get('name'), c.get('arguments')) for c in calls]}"
 
 
 # ---------------------------------------------------------------- Ollama (no official SDK needed: plain JSON)
@@ -695,6 +763,10 @@ CHECKS = [
     ("responses_basic", r_basic),
     ("responses_stream", r_stream),
     ("responses_incomplete", r_incomplete),
+    ("responses_stream_incomplete", r_stream_incomplete),
+    ("responses_stream_complete", r_stream_complete),
+    ("responses_tools_complete", r_tools_complete),
+    ("responses_tools_stream_complete", r_tools_stream_complete),
     ("ollama_chat", o_chat),
     ("ollama_chat_stream", o_chat_stream),
     ("concurrent_chat", concurrent_chat),

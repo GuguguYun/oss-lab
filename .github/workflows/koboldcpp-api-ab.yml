@@ -33,6 +33,9 @@ on:
         default: ""
       extra_args:
         default: ""
+      node_probes:
+        description: run the Node probes (openai-node, AI SDK) even when `only` is set
+        default: "0"
       build_base:
         description: also build and test upstream base from source
         default: "true"
@@ -72,8 +75,8 @@ jobs:
       - name: Clients, model, release binaries
         run: |
           python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q openai anthropic httpx
-          mkdir -p /tmp/nodeprobe && cp lab/scripts/kcpp/probe_node.mjs /tmp/nodeprobe/ && (cd /tmp/nodeprobe && npm init -y >/dev/null && npm install --silent openai)
-          echo "- clients: openai-python $(/tmp/pyc/bin/python -c 'import openai;print(openai.__version__)'), anthropic-python $(/tmp/pyc/bin/python -c 'import anthropic;print(anthropic.__version__)'), openai-node $(node -p "require('/tmp/nodeprobe/node_modules/openai/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p /tmp/nodeprobe && cp lab/scripts/kcpp/probe_node.mjs lab/scripts/kcpp/probe_aisdk.mjs /tmp/nodeprobe/ && (cd /tmp/nodeprobe && npm init -y >/dev/null && npm pkg set type=module && npm install --silent openai ai @ai-sdk/openai)
+          echo "- clients: openai-python $(/tmp/pyc/bin/python -c 'import openai;print(openai.__version__)'), anthropic-python $(/tmp/pyc/bin/python -c 'import anthropic;print(anthropic.__version__)'), openai-node $(node -p "require('/tmp/nodeprobe/node_modules/openai/package.json').version"), ai $(node -p "require('/tmp/nodeprobe/node_modules/ai/package.json').version"), @ai-sdk/openai $(node -p "require('/tmp/nodeprobe/node_modules/@ai-sdk/openai/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
           curl -sSL -o /tmp/model.gguf "${{ inputs.model_url }}"
           echo "- model: ${{ inputs.model_url }} ($(stat -c %s /tmp/model.gguf) bytes)" | tee -a "$GITHUB_STEP_SUMMARY"
           for t in ${{ inputs.releases }}; do
@@ -99,7 +102,7 @@ jobs:
           for t in ${{ inputs.releases }}; do specs+=("$t=/tmp/kcpp-$t"); done
           [ "${{ inputs.build_base }}" = true ] && specs+=("base=src:$PWD/base")
           [ -d head ] && specs+=("head=src:$PWD/head")
-          ONLY="${{ inputs.only }}" EXTRA_ARGS="${{ inputs.extra_args }}" bash lab/scripts/kcpp/ab.sh /tmp/model.gguf "${{ inputs.modes }}" "${specs[@]}"
+          ONLY="${{ inputs.only }}" NODE_PROBES="${{ inputs.node_probes }}" EXTRA_ARGS="${{ inputs.extra_args }}" bash lab/scripts/kcpp/ab.sh /tmp/model.gguf "${{ inputs.modes }}" "${specs[@]}"
       - name: Server logs (tail)
         if: always()
         run: |
