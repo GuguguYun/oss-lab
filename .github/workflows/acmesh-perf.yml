@@ -1,0 +1,63 @@
+name: acme.sh cron cost per certificate
+
+# acme.sh --cron over many certificates that are not due, against a local
+# pebble, with extra loopback delay to stand in for the CA's round trip;
+# every ref on the same runner, times and pebble requests per endpoint.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vers:
+        default: 'old=acmesh-official/acme.sh@3.1.8 new=acmesh-official/acme.sh@dev'
+      n:
+        default: '99'
+      delays:
+        default: '0 25'
+      runs:
+        default: '5'
+      runners:
+        default: '["ubuntu-24.04"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pebble
+        run: |
+          sudo apt-get install -y -qq socat bc >/dev/null
+          scripts/acmesh/env.sh pebble | tee env.txt
+      - name: Sources
+        run: |
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; r=${v#*=}
+            echo -n "$l: "; scripts/acmesh/env.sh src "${r%@*}" "${r#*@}" "/opt/src-$l" | tee -a env.txt
+          done
+      - name: Measure
+        run: |
+          for v in ${{ inputs.vers }}; do l=${v%%=*}
+            scripts/acmesh/perf.sh "$l" "/opt/src-$l" "out/$l" ${{ inputs.n }} "${{ inputs.delays }}" ${{ inputs.runs }}
+          done
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.runner }}"; echo '```'; cat env.txt; echo; cat out/*/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-${{ matrix.runner }}
+          path: |
+            out/*/summary.txt
+            env.txt
