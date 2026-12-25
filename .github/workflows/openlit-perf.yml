@@ -16,6 +16,8 @@ on:
         default: ""
       skip_calls:
         default: ""
+      anthropic_probe:
+        default: ""
       rounds:
         default: "3"
       runner:
@@ -86,6 +88,28 @@ jobs:
             python -m venv ab-app-$side && ab-app-$side/bin/pip install -q ./$d/sdk/python openai anthropic langchain langchain-openai chromadb-client
           done
           bash lab/scripts/openlit/initab.sh ab-app src/assets/pricing.json out app
+      - name: What importing the unused anthropic dependency costs
+        if: inputs.anthropic_probe != ''
+        run: |
+          ./bin/fakellm -addr :9100 > /dev/null 2>&1 &
+          mkdir -p out && python -m venv probe && probe/bin/pip install -q ./src/sdk/python openai
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            probe/bin/python -c "import time;t=time.perf_counter();import anthropic;print('{\"import\":\"anthropic\",\"s\":%f}'%(time.perf_counter()-t))" >> out/anthropic.ndjson
+            probe/bin/python -c "import time;t=time.perf_counter();import openai;print('{\"import\":\"openai\",\"s\":%f}'%(time.perf_counter()-t))" >> out/anthropic.ndjson
+          done
+          for i in $(seq 1 15); do probe/bin/python lab/scripts/openlit/initab.py with-anthropic src/assets/pricing.json >> out/anthropic.ndjson; done
+          probe/bin/pip uninstall -y -q anthropic
+          for i in $(seq 1 15); do probe/bin/python lab/scripts/openlit/initab.py without-anthropic src/assets/pricing.json >> out/anthropic.ndjson; done
+          python3 - out/anthropic.ndjson <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, statistics as st, sys
+          rows = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")]
+          for m in ("anthropic", "openai"):
+              xs = [r["s"] for r in rows if r.get("import") == m]
+              print(f"- cold `import {m}`: median {st.median(xs)*1000:.0f} ms ({min(xs)*1000:.0f}-{max(xs)*1000:.0f})")
+          for lab in ("with-anthropic", "without-anthropic"):
+              xs = [r["init_s"] for r in rows if r.get("label") == lab]
+              print(f"- openlit.init() {lab} installed: median {st.median(xs):.3f} s ({min(xs):.3f}-{max(xs):.3f}), n={len(xs)}")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
