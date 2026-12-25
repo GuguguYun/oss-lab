@@ -1,0 +1,87 @@
+name: llm chain A/B
+
+# simonw/llm conversation continuation (`llm --cid`, `llm chat --cid`) on a long stored conversation,
+# base vs head, sides alternated, every run on a fresh copy of the same logs.db. Local fake OpenAI
+# server (scripts/client11/fake_openai.py), no key. Also compares `llm logs` output on that database.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: simonw/llm
+      base_ref:
+        default: main
+      head_repo:
+        default: GuguguYun/llm
+      head_ref:
+        required: true
+      singles:
+        default: "1000"
+      turns:
+        default: "400"
+      rounds:
+        default: "3"
+      runs:
+        default: "10"
+      chat_lines:
+        default: "20"
+      runner:
+        default: ubuntu-24.04
+      python:
+        default: "3.12"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python }}
+      - name: Install both sides
+        run: |
+          for s in base head; do
+            python -m venv /tmp/v-$s
+            /tmp/v-$s/bin/pip install -q ./$s llm-echo==0.3a3 ./lab/scripts/llm/rich_plugin
+            echo "- $s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- runner: ${{ inputs.runner }}, $(lscpu | grep 'Model name' | sed 's/  */ /g'), $(nproc) CPUs" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- $(/tmp/v-base/bin/python -c 'import sys, sqlite3; print("python", sys.version.split()[0], "sqlite", sqlite3.sqlite_version)')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 5 --log /tmp/fake.log > /tmp/fake.out 2>&1 &
+          sleep 1
+          export PYTHONPATH=
+          time /tmp/v-base/bin/python lab/scripts/llm/logs_gen.py --user /tmp/u --rich 2 --singles ${{ inputs.singles }} --turns ${{ inputs.turns }} --legacy 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          python lab/scripts/llm/logs_ab.py --side base=/tmp/v-base/bin/llm --side head=/tmp/v-head/bin/llm \
+            --user /tmp/u --phases compare,cont --rounds ${{ inputs.rounds }} --runs ${{ inputs.runs }} \
+            --fake-log /tmp/fake.log --chat-lines ${{ inputs.chat_lines }} --out /tmp/ab-chain || echo "FAILED=1" >> "$GITHUB_ENV"
+          cat /tmp/ab-chain.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Result
+        run: |
+          if [ -n "$FAILED" ]; then echo "output or stored rows differ, see Measure"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llm-chain-ab-${{ inputs.runner }}
+          path: /tmp/ab-*

@@ -1,7 +1,9 @@
 name: llm CI copy
 
 # Copy of simonw/llm .github/workflows/test.yml (as of 57cacca), run against any repo@ref.
-# Same matrix and steps; only the checkout points at the inputs.
+# Same matrix and steps; only the checkout points at the inputs. Optional inputs narrow the
+# matrix, and keep_going lets the lint/build steps run after a test failure (the outcome of the
+# test step is printed at the end of the job).
 
 on:
   workflow_dispatch:
@@ -10,6 +12,14 @@ on:
         default: GuguguYun/llm
       ref:
         required: true
+      oses:
+        default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      pythons:
+        default: '["3.11", "3.12", "3.13", "3.14", "3.15"]'
+      keep_going:
+        default: "false"
+      sqlite_job:
+        default: "true"
 
 permissions:
   contents: read
@@ -20,8 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        os: ${{ fromJSON(inputs.oses) }}
+        python-version: ${{ fromJSON(inputs.pythons) }}
     steps:
     - uses: actions/checkout@v7
       with:
@@ -40,6 +50,8 @@ jobs:
       run: |
         pip install . --group dev
     - name: Run tests
+      id: tests
+      continue-on-error: ${{ inputs.keep_going == 'true' }}
       run: |
         python -m pytest -vv
     - name: Check if cog needs to be run
@@ -68,9 +80,14 @@ jobs:
       run: |
         llm install llm-cluster llm-mistral
         ./tests/test-llm-load-plugins.sh
+    - name: Test step outcome
+      if: always()
+      shell: bash
+      run: echo "tests ${{ steps.tests.outcome }}"
   test-sqlite:
     # A single extra run against a newer SQLite than the runners provide
     name: test (Python 3.15, SQLite ${{ matrix.sqlite-version }})
+    if: inputs.sqlite_job == 'true'
     runs-on: ubuntu-latest
     strategy:
       matrix:

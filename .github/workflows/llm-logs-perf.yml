@@ -120,7 +120,8 @@ jobs:
               print("   ", r[3])
           EOF
           echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > /tmp/ab-plans.md
+          cat /tmp/ab-plans.md >> "$GITHUB_STEP_SUMMARY"
       - name: Result
         run: |
           if [ -n "$COMPARE_FAILED" ]; then echo "output differs, see the compare steps"; exit 1; fi
