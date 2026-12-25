@@ -125,6 +125,9 @@ local function run()
     lates = {}
     local c0 = cpu_ms()
     local t0 = uv.hrtime()
+    local prof_turn = tonumber(os.getenv("PERF_PROFILE_TURN") or "-1")
+    local prof_file = OUT .. ".profile.txt"
+    if turn == prof_turn then require("jit.p").start(os.getenv("PERF_PROFILE_MODE") or "Fi1", prof_file) end
     local q = "question " .. turn .. ": explain this code"
     if turn == 1 then
       require("avante.api").ask({ question = q, without_selection = true })
@@ -136,6 +139,7 @@ local function run()
     local done = vim.wait(120000, function() return sidebar and not sidebar.is_generating end, 5)
     -- let throttled/deferred renders settle
     vim.wait(300, function() return false end, 10)
+    if turn == prof_turn then require("jit.p").stop() end
     local wall = (uv.hrtime() - t0) / 1e6
     local cpu = cpu_ms() - c0
     local lines = (sidebar and sidebar.containers and sidebar.containers.result
@@ -153,6 +157,14 @@ local function run()
       (stats.update_content or {}).max or 0, row.late_max))
     if not done then note("turn did not finish"); break end
   end
+  -- idle: nothing streams; does anything keep running?
+  local idle_ms = tonumber(os.getenv("PERF_IDLE_MS") or "10000")
+  stats = {}
+  lates = {}
+  local c0 = cpu_ms()
+  vim.wait(idle_ms, function() return false end, 50)
+  results.idle = { ms = idle_ms, cpu_ms = cpu_ms() - c0, stats = stats, late_max = pct(lates, 1.0) }
+  note(string.format("idle %d ms: cpu=%.0f render_state n=%d", idle_ms, results.idle.cpu_ms, (stats.render_state or {}).n or 0))
 end
 
 vim.api.nvim_create_autocmd("VimEnter", {

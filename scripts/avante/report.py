@@ -35,3 +35,17 @@ for label, path in files:
             u, a, h, rs, tb, fx = g("update_content"), g("add_history_messages"), g("get_history_messages"), g("render_state"), g("render_tool_use_control_buttons"), g("foldexpr")
             rest = r["cpu_ms"] - u["total"] - a["total"] - rs["total"] - tb["total"] - fx["total"]
             print(f"| {r['turn']} | {r['cpu_ms']:.0f} | {u['total']:.0f} ({u['n']}) | {a['total']:.0f} ({a['n']}) | {h['total']:.0f} ({h['n']}) | {rs['total']:.0f} ({rs['n']}) | {tb['total']:.0f} ({tb['n']}) | {fx['total']:.0f} ({fx['n']}) | {rest:.0f} |")
+
+for label, path in files:
+    d = json.load(open(path))
+    if d.get("idle"):
+        i = d["idle"]
+        rs = i["stats"].get("render_state", {"n": 0, "total": 0})
+        print(f"\n- {label}: after the last turn, {i['ms']} ms idle: Neovim CPU {i['cpu_ms']:.0f} ms, render_state ran {rs['n']} times ({rs['total']:.0f} ms), loop lateness max {i['late_max']:.0f} ms")
+    import os
+    pf = path + ".profile.txt"
+    if os.path.exists(pf):
+        print(f"\n#### {label}: LuaJIT profile of one turn (top)\n")
+        print("```")
+        print("".join(open(pf).readlines()[:45]))
+        print("```")

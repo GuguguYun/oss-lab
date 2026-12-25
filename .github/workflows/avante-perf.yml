@@ -25,6 +25,9 @@ on:
         default: "6"
       modes:
         default: "headless"
+      profile_turn:
+        description: "turn to profile with jit.p (-1 = none)"
+        default: "-1"
       share_native:
         description: "build Rust modules and deps once (main) and copy them to head (only Lua changed)"
         default: "true"
@@ -95,7 +98,7 @@ jobs:
           for mode in ${{ inputs.modes }}; do
             for s in main head; do
               [ -d $s ] || continue
-              export FAKE_API_KEY=fake AVANTE_DIR=$PWD/$s DEPS_PATH=/tmp/deps-$s PERF_OUT=/tmp/out/$s-$mode.json PERF_TURNS=${{ inputs.turns }}
+              export FAKE_API_KEY=fake AVANTE_DIR=$PWD/$s DEPS_PATH=/tmp/deps-$s PERF_OUT=/tmp/out/$s-$mode.json PERF_TURNS=${{ inputs.turns }} PERF_PROFILE_TURN=${{ inputs.profile_turn }}
               export XDG_STATE_HOME=/tmp/state-$s-$mode XDG_DATA_HOME=/tmp/data-$s-$mode XDG_CACHE_HOME=/tmp/cache-$s-$mode
               if [ $mode = tui ]; then
                 timeout 1500 script -qec "stty cols 200 rows 60; nvim -u $PWD/lab/scripts/avante/perf_init.lua" /dev/null > /dev/null 2>/tmp/out/$s-$mode.err || echo "exit $?"
