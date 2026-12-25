@@ -24,6 +24,8 @@ on:
       profile:
         description: "VARIANT:N to profile ('' = none)"
         default: "mad:2000"
+      site_pages:
+        default: "4000"
 
 permissions:
   contents: read
@@ -66,7 +68,7 @@ jobs:
           which nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx-core; }
       - name: Site
         run: |
-          python -I lab/scripts/crawl/gen_site.py /tmp/site 4000
+          python -I lab/scripts/crawl/gen_site.py /tmp/site ${{ inputs.site_pages }}
           bash lab/scripts/crawl/nginx.sh /tmp/site
       - name: Runs
         run: |
