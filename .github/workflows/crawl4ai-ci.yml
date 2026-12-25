@@ -167,6 +167,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           path: head
@@ -203,6 +206,24 @@ jobs:
               echo "- round $k $s: $r" | tee -a "$GITHUB_STEP_SUMMARY"
             done
           done
+      - name: test_rate_limit_backoff durations, same random seed on both sides
+        run: |
+          echo "test_rate_limit_backoff setup, duration in s (the test asserts > 1.0), seeded random:" >> "$GITHUB_STEP_SUMMARY"
+          for k in $(seq 1 12); do
+            for s in base head; do
+              /tmp/v-$s/bin/python -I $GITHUB_WORKSPACE/lab/scripts/crawl4ai-dispatch/ratelimit_repeat.py $k 2>/dev/null | grep '^RESULT' | sed "s/^RESULT /$s /" | tee -a /tmp/rl.txt || true
+            done
+          done
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, statistics as st
+          d = {"base": [], "head": []}
+          for line in open("/tmp/rl.txt"):
+              k, _, js = line.partition(" ")
+              d[k].append(json.loads(js)["duration_s"])
+          for k, v in d.items():
+              if v:
+                  print(f"- {k}: n={len(v)} median {st.median(v):.3f} s, min {min(v):.3f}, max {max(v):.3f}, runs > 1.0 s: {sum(x > 1.0 for x in v)}")
+          PY
       - name: Regression suite (what .claude/commands/c4ai-check.md runs)
         run: |
           for s in head base; do
