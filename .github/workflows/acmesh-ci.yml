@@ -1,0 +1,95 @@
+name: acme.sh CI copy
+
+# Upstream acme.sh checks for a pull request, run on any repo@ref:
+# shellcheck.yml (ShellCheck, shfmt v3.1.2) and PebbleStrict.yml
+# (acmetest against pebble, DNS manual mode, and the IP cert case).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: 'GuguguYun/acme.sh'
+      ref:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  ShellCheck:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.repo }}', ref: '${{ inputs.ref }}' }
+    - run: git log -1 --format='checked out %H %s'
+    - name: Install Shellcheck
+      run: sudo apt-get install -y shellcheck
+    - name: DoShellcheck
+      run: shellcheck -V  && shellcheck -e SC2181 -e SC2089 **/*.sh && echo "shellcheck OK"
+
+  shfmt:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.repo }}', ref: '${{ inputs.ref }}' }
+    - run: git log -1 --format='checked out %H %s'
+    - name: Install shfmt
+      run: curl -sSL https://github.com/mvdan/sh/releases/download/v3.1.2/shfmt_v3.1.2_linux_amd64 -o ~/shfmt && chmod +x ~/shfmt
+    - name: shfmt
+      run: ~/shfmt -l -w -i 2 . ; git diff --exit-code && echo "shfmt OK"
+
+  PebbleStrict:
+    runs-on: ubuntu-latest
+    env:
+      TestingDomain: example.com
+      TestingAltDomains: www.example.com
+      TEST_ACME_Server: https://localhost:14000/dir
+      HTTPS_INSECURE: 1
+      Le_HTTPPort: 5002
+      TEST_LOCAL: 1
+      TEST_CA: "Pebble Intermediate CA"
+      TEST_DNS_MANUAL: 1
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.repo }}', ref: '${{ inputs.ref }}', path: acme.sh }
+    - run: git -C acme.sh log -1 --format='checked out %H %s'
+    - name: Install tools
+      run: sudo apt-get install -y socat
+    - name: Run Pebble
+      run: |
+        curl https://raw.githubusercontent.com/letsencrypt/pebble/master/docker-compose.yml >docker-compose.yml
+        printf 'services:\n  pebble:\n    environment:\n      PEBBLE_AUTHZREUSE: "0"\n' >docker-compose.override.yml
+        docker compose up -d
+    - name: Set up Pebble
+      run: curl --request POST --data '{"ip":"10.30.50.1"}' http://localhost:8055/set-default-ipv4
+    - name: Clone acmetest
+      run: git clone --depth=1 https://github.com/acmesh-official/acmetest.git && cp -r acme.sh acmetest/
+    - name: Run acmetest
+      run: cd acmetest && ./letest.sh
+
+  PebbleStrict_IPCert:
+    runs-on: ubuntu-latest
+    env:
+      TestingDomain: 1.23.45.67
+      TEST_ACME_Server: https://localhost:14000/dir
+      HTTPS_INSECURE: 1
+      Le_HTTPPort: 5002
+      Le_TLSPort: 5001
+      TEST_LOCAL: 1
+      TEST_CA: "Pebble Intermediate CA"
+      TEST_IPCERT: 1
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.repo }}', ref: '${{ inputs.ref }}', path: acme.sh }
+    - run: git -C acme.sh log -1 --format='checked out %H %s'
+    - name: Install tools
+      run: sudo apt-get install -y socat
+    - name: Run Pebble
+      run: |
+        docker run --rm -itd --name=pebble \
+        -e PEBBLE_VA_ALWAYS_VALID=1 \
+        -p 14000:14000 -p 15000:15000   ghcr.io/letsencrypt/pebble:latest -config /test/config/pebble-config.json -strict
+    - name: Clone acmetest
+      run: git clone --depth=1 https://github.com/acmesh-official/acmetest.git && cp -r acme.sh acmetest/
+    - name: Run acmetest
+      run: cd acmetest && ./letest.sh
