@@ -8,6 +8,10 @@
 #     mode v4   IPv4 only: dnsmasq, noipv6; dhcpcd -k vc, then a carrier flap
 #     mode v4x  IPv4 only with "release" in dhcpcd.conf; dhcpcd -x vc,
 #               then a carrier flap
+#     mode r6down  dual stack; the DHCPv6 server goes away, then "dhcpcd -k"
+#               (release everything and exit) and 2s later the carrier on
+#               vc drops while RELEASE6 is being retransmitted: does the
+#               manager still exit?
 # The manager also runs on a second uplink (vc2) so it keeps running.
 # After the command: hook reasons for vc, addresses, delegated prefixes,
 # leases the servers handed out after the command.
@@ -78,7 +82,7 @@ conf=$OUT/dhcpcd.conf
 	echo "noipv4ll"
 	echo "allowinterfaces vc vc2 dn0"
 	[ "$MODE" = v4x ] && echo "release"
-	if [ "$MODE" = ds ]; then
+	if [ "$MODE" = ds ] || [ "$MODE" = r6down ]; then
 		echo "interface vc"
 		echo "	ia_na 1"
 		echo "	ia_pd 2 dn0/1/64"
@@ -93,7 +97,7 @@ conf=$OUT/dhcpcd.conf
 	echo "	noipv6rs"
 } >"$conf"
 
-if [ "$MODE" = ds ]; then
+if [ "$MODE" = ds ] || [ "$MODE" = r6down ]; then
 	cat >"$OUT/radvd.conf" <<EOF
 interface vs {
 	AdvSendAdvert on;
@@ -124,6 +128,7 @@ EOF
 	KEA_LOCKFILE_DIR=none KEA_PIDFILE_DIR=/run/kea \
 		ip netns exec srv kea-dhcp6 -c /etc/kea/probe-rel.json \
 		>"$OUT/kea.log" 2>&1 &
+	KEA=$!
 	sleep 2
 fi
 
@@ -140,6 +145,33 @@ MGR=$!
 echo "$("$D" --version | head -1), mode $MODE" | tee -a "$OUT/summary.txt"
 sleep 25
 state bound
+
+if [ "$MODE" = r6down ]; then
+	kill "$KEA"
+	sleep 1
+	T0=$(date +%s)
+	timeout 90 ip netns exec cli "$D" -f "$conf" -k >"$OUT/ctl.log" 2>&1 &
+	CTL=$!
+	sleep 2
+	ip -n srv link set vs down
+	echo "carrier on vc dropped 2s after dhcpcd -k" | tee -a "$OUT/summary.txt"
+	for i in $(seq 1 60); do kill -0 "$MGR" 2>/dev/null || break; sleep 1; done
+	if kill -0 "$MGR" 2>/dev/null; then
+		echo "manager STILL RUNNING 60s after dhcpcd -k" | tee -a "$OUT/summary.txt"
+		ip -n srv link set vs up
+		sleep 15
+		kill -0 "$MGR" 2>/dev/null && echo "... and still running 15s after the carrier came back" | tee -a "$OUT/summary.txt"
+		grep -E 'RELEASE6|carrier|vc:' "$OUT/dhcpcd.log" | tail -8 | sed 's/^/LOG: /' | tee -a "$OUT/summary.txt"
+		kill -KILL "$MGR"
+	else
+		echo "manager exited $(( $(date +%s) - T0 ))s after dhcpcd -k" | tee -a "$OUT/summary.txt"
+	fi
+	wait "$CTL"; echo "dhcpcd -k client: exit $? ($(tail -1 "$OUT/ctl.log"))" | tee -a "$OUT/summary.txt"
+	wait "$MGR"; echo "manager exit status: $?" | tee -a "$OUT/summary.txt"
+	cleanup
+	chmod -R a+rX "$OUT"
+	exit 0
+fi
 
 T0=$(date +%s)
 case "$MODE" in
