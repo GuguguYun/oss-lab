@@ -50,17 +50,21 @@ for f in zst lz4 gz sz; do
   cmp -s o-base/big $B && cmp -s o-head/big $B && echo "big.$f: base and head outputs identical to the input" || echo "big.$f: MISMATCH"
 done
 rm -rf o-base o-head
-for f in zst lz4 gz sz xz lz bz2 br; do
+head -c $((24*1024*1024)) $B > m24
+for f in zst lz4 gz sz xz lz bz2 bz3 br; do
   for side in base head; do
     bin=BASE_BIN; [ $side = head ] && bin=HEAD_BIN
     rm -f k-$side.$f; "${!bin}" compress -y -q -c 4 linux/fs/ext4/super.c k-$side.$f
+    rm -f M-$side.$f; "${!bin}" compress -y -q -c 4 m24 M-$side.$f
     [ $f = zst ] || [ $f = lz4 ] && { rm -f K-$side.$f; "${!bin}" compress -y -q -c 4 $B K-$side.$f; }
   done
   cmp -s k-base.$f k-head.$f && r1=identical || r1=DIFFERENT
+  cmp -s M-base.$f M-head.$f && r3=", 24 MiB file identical" || r3=", 24 MiB file DIFFERENT"
   r2=""; [ -f K-base.$f ] && { cmp -s K-base.$f K-head.$f && r2=", 1.5 GB file identical" || r2=", 1.5 GB file DIFFERENT"; }
-  echo "compress .$f: small file $r1$r2"
+  echo "compress .$f: $(stat -c %s linux/fs/ext4/super.c)-byte file $r1$r3$r2"
 done
-rm -f K-*
+lz4 -dc K-head.lz4 | cmp -s - $B && echo "lz4 -dc of the head's 1.5 GB .lz4 gives the input back" || echo "lz4 -dc of the head's .lz4 DIFFERS"
+rm -f K-* M-*
 for f in tree.tar.zst tree.tar tree.zip fs.7z; do
   for side in base head; do
     bin=BASE_BIN; [ $side = head ] && bin=HEAD_BIN
