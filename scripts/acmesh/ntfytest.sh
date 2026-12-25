@@ -36,41 +36,53 @@ fi
 label=$1 src=$2 out=$3
 mkdir -p "$out"; log=$out/log.txt sum=$out/summary.txt
 TOK=$(cat /opt/ntfy.token)
-rec() { printf '%-5s %-22s rc=%-3s %s\n' "$label" "$1" "$2" "$3" | tee -a "$sum"; }
+export HTTPS_INSECURE=1
+rec() { printf '%-5s %-34s rc=%-3s %s\n' "$label" "$1" "$2" "$3" | tee -a "$sum"; }
 last() { # what ntfy stored last on a topic
   curl -s -H "Authorization: Bearer $TOK" "http://127.0.0.1:8080/$1/json?poll=1" |
     python3 -c 'import json,sys
 ms=[json.loads(l) for l in sys.stdin if l.strip()]
 if not ms: print("stored=0")
 else:
-  m=ms[-1]; print("stored=%d title=%r priority=%s tags=%s" % (len(ms), m.get("title"), m.get("priority",3), ",".join(m.get("tags",[]))))'
-}
-setnotify() { # home, then env assignments
-  local h=$1; shift
-  echo "### $(date +%T) set-notify $*" >>"$log"
-  env "$@" bash "$src/acme.sh" --home "$h" --config-home "$h" --set-notify --notify-hook ntfy >>"$log" 2>&1
-}
-send() { # status, then env assignments: the core notify call, as after a renewal
-  local st=$1; shift
-  echo "### $(date +%T) _send_notify status $st $*" >>"$log"
-  env ACCOUNT_CONF_PATH="$(mktemp -d /tmp/le.XXXXXX)/account.conf" "$@" bash "$src/acme.sh" _send_notify "Renew x.example.test" "status $st" ntfy "$st" >>"$log" 2>&1
+  m=ms[-1]; print("stored=%d title=%r priority=%s tags=%s" % (len(ms), (m.get("title") or "")[:34] or None, m.get("priority",3), ",".join(m.get("tags",[])) or "-"))'
 }
 cfa() { sudo tail -n 1 /var/log/nginx/cfa.log | cut -d' ' -f1; }
-h=$(mktemp -d /tmp/le.XXXXXX)
-setnotify "$h" NTFY_URL=http://127.0.0.1:8080 NTFY_TOPIC=open-a-$label; rec "open topic" $? "$(last open-a-$label)"
-for st in 1 2; do send $st NTFY_URL=http://127.0.0.1:8080 NTFY_TOPIC=open-s$st-$label; rec "status $st" $? "$(last open-s$st-$label)"; done
-h=$(mktemp -d /tmp/le.XXXXXX)
-setnotify "$h" NTFY_URL=http://127.0.0.1:8080 NTFY_TOPIC=secret-t-$label NTFY_TOKEN=$TOK; rec "token" $? "$(last secret-t-$label)"
-h=$(mktemp -d /tmp/le.XXXXXX)
-setnotify "$h" NTFY_URL=http://127.0.0.1:8091 NTFY_TOPIC=open-cf-$label; rec "Access, no service token" $? "proxy=$(cfa) $(last open-cf-$label)"
-h=$(mktemp -d /tmp/le.XXXXXX)
-setnotify "$h" NTFY_URL=http://127.0.0.1:8091 NTFY_TOPIC=secret-cf-$label NTFY_TOKEN=$TOK NTFY_ACCESS_CLIENT_ID=svc.access NTFY_ACCESS_CLIENT_SECRET=svcsecret
-rec "Access + token" $? "proxy=$(cfa) $(last secret-cf-$label)"
-# the second time from the saved account.conf only
-setnotify "$h"; rec "Access, saved settings" $? "proxy=$(cfa) $(last secret-cf-$label)"
-send 1 NTFY_URL=http://127.0.0.1:8091 NTFY_TOPIC=open-cf1-$label NTFY_ACCESS_CLIENT_ID=svc.access NTFY_ACCESS_CLIENT_SECRET=svcsecret
-rec "Access, status 1" $? "proxy=$(cfa) $(last open-cf1-$label)"
-h=$(mktemp -d /tmp/le.XXXXXX)
-setnotify "$h" NTFY_URL=http://127.0.0.1:8091 NTFY_TOPIC=open-half-$label NTFY_ACCESS_CLIENT_ID=svc.access
-rec "Access, id only" $? "proxy=$(cfa) $(last open-half-$label) err=$(grep -o 'needs both[^.]*' "$log" | tail -1)"
-grep -n 'NTFY_ACCESS' "$h/account.conf" | sed 's/=.*/=.../' | tr '\n' ' ' | sed "s/^/$label account.conf: /" | tee -a "$sum"; echo | tee -a "$sum"
+acmeh() { # home, then env assignments, then --, then acme.sh arguments
+  local h=$1; shift; local e=()
+  while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+  echo "### $(date +%T) [$(basename "$h")] ${e[*]} acme.sh $*" >>"$log"
+  env "${e[@]}" bash "$src/acme.sh" --home "$h" --config-home "$h" "$@" >>"$log" 2>&1
+}
+newhome() { local h; h=$(mktemp -d /tmp/le.XXXXXX); acmeh "$h" -- --set-default-ca --server https://localhost:14000/dir; acmeh "$h" -- --register-account -m acme@example.test; echo "$h"; }
+# A renewal that fails (port 80 stand-in 5002 taken) and a cron run with nothing due, notify level 3
+lifecycle() { # home topic proxy-check
+  local h=$1 t=$2 d=n$RANDOM.example.test
+  acmeh "$h" -- --issue --standalone --httpport 5002 -d $d
+  python3 -m http.server 5002 --bind 127.0.0.1 >/dev/null 2>&1 & local p=$!; sleep 1
+  acmeh "$h" -- --renew -d $d --force; local rc=$?
+  kill $p; wait $p 2>/dev/null
+  rec "$3renewal error (status 1)" $rc "$([ "$3" ] && echo "proxy=$(cfa) ")$(last $t)"
+  acmeh "$h" -- --set-notify --notify-level 3 >/dev/null
+  acmeh "$h" -- --cron; rc=$?
+  rec "$3cron, all skipped (status 2)" $rc "$([ "$3" ] && echo "proxy=$(cfa) ")$(last $t)"
+}
+D=http://127.0.0.1:8080 A=http://127.0.0.1:8091
+h=$(newhome)
+acmeh "$h" NTFY_URL=$D NTFY_TOPIC=open-d-$label -- --set-notify --notify-hook ntfy; rec "direct, no token" $? "$(last open-d-$label)"
+lifecycle "$h" open-d-$label ""
+h=$(newhome)
+acmeh "$h" NTFY_URL=$D NTFY_TOPIC=secret-d-$label NTFY_TOKEN=$TOK -- --set-notify --notify-hook ntfy; rec "direct, token" $? "$(last secret-d-$label)"
+h=$(newhome)
+acmeh "$h" NTFY_URL=$A NTFY_TOPIC=open-x-$label -- --set-notify --notify-hook ntfy; rec "Access, no service token" $? "proxy=$(cfa) $(last open-x-$label)"
+h=$(newhome)
+acmeh "$h" NTFY_URL=$A NTFY_TOPIC=open-c-$label NTFY_ACCESS_CLIENT_ID=svc.access NTFY_ACCESS_CLIENT_SECRET=svcsecret -- --set-notify --notify-hook ntfy
+rec "Access service token, no ntfy token" $? "proxy=$(cfa) $(last open-c-$label)"
+h=$(newhome)
+acmeh "$h" NTFY_URL=$A NTFY_TOPIC=secret-c-$label NTFY_TOKEN=$TOK NTFY_ACCESS_CLIENT_ID=svc.access NTFY_ACCESS_CLIENT_SECRET=svcsecret -- --set-notify --notify-hook ntfy
+rec "Access service token + ntfy token" $? "proxy=$(cfa) $(last secret-c-$label)"
+acmeh "$h" -- --set-notify --notify-hook ntfy; rec "  again, from account.conf only" $? "proxy=$(cfa) $(last secret-c-$label)"
+lifecycle "$h" secret-c-$label "  "
+h=$(newhome)
+acmeh "$h" NTFY_URL=$A NTFY_TOPIC=open-h-$label NTFY_ACCESS_CLIENT_ID=svc.access -- --set-notify --notify-hook ntfy
+rec "Access, client id only" $? "$(last open-h-$label) $(grep -o 'needs both[^.]*' "$log" | tail -1)"
+echo | tee -a "$sum"

@@ -35,6 +35,10 @@ jobs:
       - uses: actions/checkout@v5
       - name: ntfy and the Access stand-in
         run: scripts/acmesh/ntfytest.sh setup | tee env.txt
+      - name: Pebble
+        run: |
+          sudo apt-get install -y -qq socat >/dev/null
+          scripts/acmesh/env.sh pebble | tee -a env.txt
       - name: Sources
         run: |
           for v in ${{ inputs.vers }}; do l=${v%%=*}; r=${v#*=}
