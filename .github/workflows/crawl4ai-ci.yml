@@ -194,6 +194,15 @@ jobs:
             tail -1 /tmp/disp-$s.txt | sed "s/^/$s tests\/async\/test_dispatchers.py: /" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -E "PASSED|FAILED|ERROR" /tmp/disp-$s.txt | sed "s/^/    $s /" >> "$GITHUB_STEP_SUMMARY" || true
           done
+      - name: test_rate_limit_backoff repeated (timing test, base and head take turns)
+        run: |
+          echo "test_rate_limit_backoff (asserts the run took > 1.0 s; random delays + example.com latency):" >> "$GITHUB_STEP_SUMMARY"
+          for k in 1 2 3 4 5; do
+            for s in base head; do
+              r=$(cd $s && /tmp/v-$s/bin/python -m pytest tests/async/test_dispatchers.py -q -p no:cacheprovider -k test_rate_limit_backoff 2>&1 | grep -E "assert [0-9.]+ > 1.0|passed|failed" | tail -2 | tr '\n' ' ')
+              echo "- round $k $s: $r" | tee -a "$GITHUB_STEP_SUMMARY"
+            done
+          done
       - name: Regression suite (what .claude/commands/c4ai-check.md runs)
         run: |
           for s in head base; do
