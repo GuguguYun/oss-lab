@@ -17,7 +17,7 @@ run() { # run <name> <cloud-init opts> <login user> <password or GEN> [srcdir]
   local t0=$(date +%s)
   timeout 300 $s/virt-install --connect qemu:///system --name $name --memory 1536 --vcpus 2 \
     --import --disk path=$D/$name.qcow2,bus=virtio --osinfo linux2022 \
-    --cloud-init "$opts" --graphics none --noautoconsole --wait 0 \
+    --cloud-init "$opts" --network none --graphics none --noautoconsole --wait 0 \
     > "$out/$name.vi.out" 2>&1 </dev/null
   local rc=$?
   echo "== $name: virt-install --cloud-init $opts -> rc=$rc" | tee -a "$out/summary.txt"
