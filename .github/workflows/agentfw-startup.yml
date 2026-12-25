@@ -1,0 +1,116 @@
+name: agentfw-startup
+# Import / CLI start-up cost of Python agent frameworks and coding agents.
+# Each target is installed from a fresh upstream checkout into its own venv;
+# the checked-out commit is printed in the log and in the summary.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "comma-separated target names (empty = all)"
+        required: false
+        default: ""
+      runner:
+        description: "runner label"
+        required: false
+        default: "ubuntu-24.04"
+jobs:
+  startup:
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: agentscope
+            repo: agentscope-ai/agentscope
+            py: "3.12"
+            install: "./up"
+            stmts: "import agentscope|from agentscope.agent import Agent|from agentscope.model import OpenAIChatModel|from agentscope.tool import Toolkit"
+            cli: ""
+          - name: beeai
+            repo: i-am-bee/beeai-framework
+            py: "3.12"
+            install: "./up/python"
+            stmts: "import beeai_framework|from beeai_framework.backend import ChatModel|from beeai_framework.adapters.openai import OpenAIChatModel|from beeai_framework.agents.requirement import RequirementAgent"
+            cli: ""
+          - name: burr
+            repo: apache/burr
+            py: "3.12"
+            install: "./up"
+            stmts: "import burr|from burr.core import ApplicationBuilder, State, action|from burr.tracking import LocalTrackingClient"
+            cli: ""
+          - name: pipecat
+            repo: pipecat-ai/pipecat
+            py: "3.12"
+            install: "./up[openai]"
+            stmts: "import pipecat|from pipecat.pipeline.pipeline import Pipeline|from pipecat.pipeline.task import PipelineTask|from pipecat.services.openai.llm import OpenAILLMService"
+            cli: ""
+          - name: mini-swe-agent
+            repo: SWE-agent/mini-swe-agent
+            py: "3.12"
+            install: "./up"
+            stmts: "import minisweagent|from minisweagent.agents.default import DefaultAgent|from minisweagent.models.litellm_model import LitellmModel|from minisweagent.run.mini import app"
+            cli: "mini --help"
+          - name: gptme
+            repo: gptme/gptme
+            py: "3.12"
+            install: "./up"
+            stmts: "import gptme|from gptme.cli.main import main"
+            cli: "gptme --help|gptme --version"
+          - name: deepagents
+            repo: langchain-ai/deepagents
+            py: "3.14"
+            install: "./up/libs/deepagents ./up/libs/code"
+            stmts: "from deepagents import create_deep_agent|import deepagents_code"
+            cli: "dcode --help|dcode --version"
+          - name: mirascope
+            repo: Mirascope/mirascope
+            py: "3.12"
+            install: "./up/python"
+            stmts: "from mirascope import llm"
+            cli: ""
+    steps:
+      - name: skip?
+        id: sel
+        run: |
+          only="${{ inputs.only }}"
+          if [ -z "$only" ] || echo ",$only," | grep -q ",${{ matrix.name }},"; then echo run=1 >> $GITHUB_OUTPUT; else echo run=0 >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.sel.outputs.run == '1'
+      - uses: actions/setup-python@v5
+        if: steps.sel.outputs.run == '1'
+        with:
+          python-version: ${{ matrix.py }}
+          allow-prereleases: true
+      - name: install
+        if: steps.sel.outputs.run == '1'
+        run: |
+          set -eux
+          pip install -q uv
+          git clone -q --depth 1 https://github.com/${{ matrix.repo }}.git up
+          echo "CHECKOUT ${{ matrix.repo }} $(git -C up rev-parse HEAD)"
+          echo "commit=$(git -C up rev-parse HEAD)" >> $GITHUB_ENV
+          uv venv -q /tmp/venv --python "$(which python)"
+          uv pip install -q --python /tmp/venv/bin/python ${{ matrix.install }}
+          uv pip freeze --python /tmp/venv/bin/python > freeze.txt
+          wc -l freeze.txt
+      - name: measure
+        if: steps.sel.outputs.run == '1'
+        run: |
+          set -eu
+          export PATH=/tmp/venv/bin:$PATH
+          cd /tmp
+          IFS='|' read -ra S <<< "${{ matrix.stmts }}"
+          args=("${S[@]}")
+          if [ -n "${{ matrix.cli }}" ]; then IFS='|' read -ra C <<< "${{ matrix.cli }}"; args+=(--cli "${C[@]}"); fi
+          {
+            echo "# ${{ matrix.name }} @ ${{ matrix.repo }} ${commit} on ${{ inputs.runner }} ($(nproc) CPUs, Python $(/tmp/venv/bin/python -V 2>&1))"
+            python3 $GITHUB_WORKSPACE/scripts/agentfw/startup.py "${{ matrix.name }}" /tmp/venv/bin/python /tmp/startup-${{ matrix.name }}.json -- "${args[@]}"
+          } | tee -a $GITHUB_STEP_SUMMARY
+          cp $GITHUB_WORKSPACE/freeze.txt /tmp/freeze-${{ matrix.name }}.txt
+      - uses: actions/upload-artifact@v4
+        if: steps.sel.outputs.run == '1'
+        with:
+          name: startup-${{ matrix.name }}
+          path: |
+            /tmp/startup-${{ matrix.name }}.json
+            /tmp/freeze-${{ matrix.name }}.txt
