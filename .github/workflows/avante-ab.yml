@@ -1,0 +1,135 @@
+name: avante ab
+
+# avante.nvim: base vs. branches on the same runner, runs alternating, against a local fake
+# OpenAI-compatible server (fixed reply, no key, no cost). Native modules are built once from
+# base and shared (the branches only change Lua). See scripts/avante/ab_init.lua.
+#   variants: any of base pr1 pr2 both  (both = pr2 with pr1 merged in)
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: avante-corp/avante.nvim
+      base_ref:
+        default: main
+      fork_repo:
+        default: GuguguYun/avante.nvim
+      pr1_ref:
+        default: fix-spinner-timer
+      pr2_ref:
+        default: perf-result-render
+      variants:
+        default: "base pr1"
+      rounds:
+        default: "3"
+      turns:
+        default: "20"
+      check:
+        description: "1 = check every buffer update against a full rewrite (slow, not for timing)"
+        default: "0"
+      show_logo:
+        default: "0"
+      chunks:
+        default: "400"
+      delay_ms:
+        default: "10"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - name: Branches
+        run: |
+          for v in ${{ inputs.variants }}; do
+            case $v in
+              base) continue ;;
+              pr1) ref="${{ inputs.pr1_ref }}" ;;
+              pr2|both) ref="${{ inputs.pr2_ref }}" ;;
+              *) echo "unknown variant $v"; exit 1 ;;
+            esac
+            git clone -q "https://github.com/${{ inputs.fork_repo }}" $v
+            git -C $v checkout -q "$ref"
+            if [ $v = both ]; then
+              git -C $v fetch -q origin "${{ inputs.pr1_ref }}"
+              git -C $v -c user.name=ab -c user.email=ab@example.invalid merge -q --no-edit FETCH_HEAD
+            fi
+          done
+          for v in ${{ inputs.variants }}; do
+            echo "- $v: $(git -C $v log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          for v in ${{ inputs.variants }}; do
+            [ $v = base ] && continue
+            echo "- $v branches off $(git -C $v merge-base HEAD $(git -C base rev-parse HEAD) 2>/dev/null || echo '(base commit not in branch)')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1 liblua5.1-0-dev luarocks ripgrep >/dev/null
+          arch=$(uname -m); [ "$arch" = aarch64 ] && narch=arm64 || narch=x86_64
+          curl -sSL -o /tmp/nvim.tgz https://github.com/neovim/neovim/releases/download/stable/nvim-linux-$narch.tar.gz
+          sudo tar -C /opt -xzf /tmp/nvim.tgz && sudo ln -sf /opt/nvim-linux-$narch/bin/nvim /usr/local/bin/nvim
+          nvim --version | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rustup toolchain install stable --profile minimal >/dev/null && rustup default stable
+          rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build (base native modules, shared)
+        run: |
+          (cd base && luarocks --lua-version=5.1 --tree=/tmp/deps make --only-deps --deps-mode=one avante.nvim-dev-1.rockspec >/tmp/deps.log 2>&1) || { tail -40 /tmp/deps.log; exit 1; }
+          (cd base && make luajit >/tmp/build.log 2>&1) || { tail -60 /tmp/build.log; exit 1; }
+          ls base/lua/*.so
+          for v in ${{ inputs.variants }}; do
+            [ $v = base ] && continue
+            cp base/lua/*.so $v/lua/
+          done
+      - name: Measure
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks ${{ inputs.chunks }} --chunk-text "lorem ipsum dolor " \
+            --newline-every 6 --delay-ms ${{ inputs.delay_ms }} --log /tmp/fake.log > /tmp/fake.out 2>&1 &
+          sleep 1
+          mkdir -p /tmp/out
+          read -ra vs <<< "${{ inputs.variants }}"
+          args=()
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            order=("${vs[@]}")
+            if [ $((r % 2)) -eq 0 ]; then order=(); for ((i=${#vs[@]}-1; i>=0; i--)); do order+=("${vs[i]}"); done; fi
+            for v in "${order[@]}"; do
+              tag=$v-r$r
+              echo "::group::$tag"
+              export FAKE_API_KEY=fake AVANTE_DIR=$PWD/$v DEPS_PATH=/tmp/deps PERF_OUT=/tmp/out/$tag.json PERF_TURNS=${{ inputs.turns }}
+              export PERF_CHECK=${{ inputs.check }} PERF_SHOW_LOGO=${{ inputs.show_logo }}
+              export XDG_STATE_HOME=/tmp/state-$tag XDG_DATA_HOME=/tmp/data-$tag XDG_CACHE_HOME=/tmp/cache-$tag
+              timeout 2400 nvim --headless -u lab/scripts/avante/ab_init.lua 2>/tmp/out/$tag.err || echo "exit $?"
+              tail -3 /tmp/out/$tag.err
+              echo "::endgroup::"
+              args+=("$v=/tmp/out/$tag.json")
+            done
+          done
+          echo "## fake reply: ${{ inputs.chunks }} pieces of 'lorem ipsum dolor ', newline every 6, ${{ inputs.delay_ms }} ms apart; ${{ inputs.turns }} turns; check=${{ inputs.check }} show_logo=${{ inputs.show_logo }}" >> "$GITHUB_STEP_SUMMARY"
+          python lab/scripts/avante/ab_report.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp /tmp/fake.log /tmp/out/fake.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: avante-ab
+          path: /tmp/out

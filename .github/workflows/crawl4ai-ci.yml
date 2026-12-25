@@ -11,7 +11,7 @@ on:
       repo:
         default: GuguguYun/crawl4ai
       ref:
-        default: perf/dispatcher-queue-rescore
+        default: perf/dispatcher-rescore-in-place
       base_repo:
         default: unclecode/crawl4ai
       base_ref:

@@ -11,13 +11,13 @@ on:
     inputs:
       refs:
         description: "label=owner/repo@ref, space separated (first one is the base)"
-        default: "base=unclecode/crawl4ai@develop proto2=GuguguYun/crawl4ai@perf-dispatcher-requeue-exact new=GuguguYun/crawl4ai@perf/dispatcher-queue-rescore"
+        default: "base=unclecode/crawl4ai@develop proto2=GuguguYun/crawl4ai@perf-dispatcher-requeue-exact new=GuguguYun/crawl4ai@perf/dispatcher-rescore-in-place"
       runner:
         default: ubuntu-24.04
       python:
         default: "3.12"
       sizes:
-        description: "arun_many sizes ('' = skip the crawl A/B)"
+        description: "arun_many sizes ('none' = skip the crawl A/B)"
         default: "4000 16000"
       rounds:
         default: "3"
@@ -60,14 +60,14 @@ jobs:
           first=$(head -1 /tmp/labels)
           /tmp/v-$first/bin/pip freeze | grep -i -E "^(crawl4ai|aiohttp|lxml|psutil)=" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - name: Micro (one re-scoring pass)
-        if: inputs.micro_sizes != ''
+        if: inputs.micro_sizes != 'none'
         run: |
           mkdir -p /tmp/res
           for l in $(cat /tmp/labels); do
             /tmp/v-$l/bin/python -I lab/scripts/crawl4ai-dispatch/micro.py "${{ inputs.micro_sizes }}" | grep '^RESULT' | sed "s/^RESULT /$l /" | tee -a /tmp/res/micro.txt
           done
       - name: Sim (fake crawler, fake clock)
-        if: inputs.sim_sizes != ''
+        if: inputs.sim_sizes != 'none'
         run: |
           for n in ${{ inputs.sim_sizes }}; do
             for mode in list stream; do
@@ -77,14 +77,14 @@ jobs:
             done
           done
       - name: Site
-        if: inputs.sizes != ''
+        if: inputs.sizes != 'none'
         run: |
           which nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx-core; }
           max=0; for n in ${{ inputs.sizes }}; do [ $n -gt $max ] && max=$n; done
           python -I lab/scripts/crawl/gen_site.py /tmp/site $max
           bash lab/scripts/crawl/nginx.sh /tmp/site
       - name: Crawl A/B (refs take turns)
-        if: inputs.sizes != ''
+        if: inputs.sizes != 'none'
         run: |
           mapfile -t labels < /tmp/labels
           k=${#labels[@]}
