@@ -44,5 +44,34 @@ for (const [label, model] of [["responses", provider.responses("local")], ["chat
   }
 }
 
+// Tool call over a stream: does streamText finish (finishReason resolves) once the server sent the final event?
+const { tool, jsonSchema } = await import("ai");
+for (const [label, model] of [["responses", provider.responses("local")], ["chat", provider.chat("local")]]) {
+  const t0 = Date.now();
+  try {
+    const tools = {
+      get_weather: tool({
+        description: "Get the current weather for a city",
+        inputSchema: jsonSchema({ type: "object", properties: { city: { type: "string" } }, required: ["city"] }),
+      }),
+    };
+    const s = streamText({ model, prompt: "What is the weather in Paris?", tools, toolChoice: "required",
+      maxOutputTokens: 200, temperature: 0, maxRetries: 0 });
+    const timeout = new Promise((res) => setTimeout(() => res("__pending__"), 60000));
+    const consume = (async () => { for await (const _ of s.fullStream) {} return await s.finishReason; })();
+    const fr = await Promise.race([consume, timeout]);
+    const secs = ((Date.now() - t0) / 1000).toFixed(1);
+    if (fr === "__pending__") {
+      rec(`aisdk_${label}_tools_stream_finishes`, false, `streamText still waiting after ${secs} s (finishReason not resolved)`);
+    } else {
+      const calls = await Promise.race([s.toolCalls, new Promise((res) => setTimeout(() => res(null), 2000))]);
+      rec(`aisdk_${label}_tools_stream_finishes`, true, `finished after ${secs} s finishReason=${JSON.stringify(fr)} toolCalls=${JSON.stringify(calls)?.slice(0, 200)}`);
+    }
+  } catch (e) {
+    rec(`aisdk_${label}_tools_stream_finishes`, false, `EXC ${e?.constructor?.name}: ${e?.message}`);
+  }
+}
+
 fs.writeFileSync(OUT, results.map((r) => JSON.stringify(r)).join("\n") + "\n");
 console.log(`${results.filter((r) => r.ok).length}/${results.length} passed`);
+process.exit(0); // do not wait for sockets a hung server keeps open

@@ -681,10 +681,11 @@ def r_incomplete():
     return ok, f"status={r.status} incomplete={r.incomplete_details} items={items} text={r.output_text!r}"
 
 
-def _responses_sse(body):
+def _responses_sse(body, read_timeout=300):
     """POST /v1/responses with stream=true and return the list of (event, data) pairs."""
     evs = []
-    with httpx.stream("POST", BASE + "/v1/responses", json={**body, "stream": True, "model": MODEL}, timeout=300) as r:
+    with httpx.stream("POST", BASE + "/v1/responses", json={**body, "stream": True, "model": MODEL},
+                      timeout=httpx.Timeout(300, read=read_timeout)) as r:
         name = None
         for line in r.iter_lines():
             if line.startswith("event:"):
@@ -739,13 +740,79 @@ def r_tools_complete():
 
 def r_tools_stream_complete():
     evs = _responses_sse({"input": "What is the weather in Paris?", "tools": [R_WEATHER], "tool_choice": "required",
-                          "max_output_tokens": 200, "temperature": 0})
+                          "max_output_tokens": 200, "temperature": 0}, read_timeout=30)
     n, resp, err = _terminal(evs)
     if err:
         return False, err
     calls = [o for o in resp.get("output", []) if o.get("type") == "function_call"]
     ok = n == "response.completed" and resp.get("status") == "completed" and bool(calls)
     return ok, f"terminal={n} status={resp.get('status')} calls={[(c.get('name'), c.get('arguments')) for c in calls]}"
+
+
+def _stream_end(path, body, wait=20):
+    """Stream a request with a raw HTTP client; report when the terminal event arrived and whether the
+    server ended the body (EOF) afterwards, or the client was left waiting (read timeout of `wait` s)."""
+    t0 = time.time()
+    t_term, last, n, eof, exc = None, None, 0, False, None
+    try:
+        with httpx.stream("POST", BASE + path, json={**body, "stream": True, "model": MODEL},
+                          timeout=httpx.Timeout(300, read=wait)) as r:
+            for line in r.iter_lines():
+                if line.startswith("event:"):
+                    last = line[6:].strip()
+                    n += 1
+                    if last in ("response.completed", "response.incomplete", "response.failed", "message_stop") and t_term is None:
+                        t_term = time.time() - t0
+                elif line.startswith("data:") and "[DONE]" in line and t_term is None:
+                    t_term = time.time() - t0
+                elif line.strip().startswith("{") and '"done": true' in line.replace('"done":true', '"done": true') and t_term is None:
+                    t_term = time.time() - t0
+            eof = True
+    except Exception as e:  # noqa: BLE001
+        exc = type(e).__name__
+    t_end = time.time() - t0
+    after = None if t_term is None else round(t_end - t_term, 1)
+    ok = eof and t_term is not None and after is not None and after < 5
+    return ok, (f"terminal event at {t_term and round(t_term, 1)} s, body ended={eof} at {round(t_end, 1)} s "
+                f"({after} s after the terminal event){'; client error ' + exc if exc else ''}; events={n} last={last}")
+
+
+def r_tools_stream_eof():
+    return _stream_end("/v1/responses", {"input": "What is the weather in Paris?", "tools": [R_WEATHER],
+                                         "tool_choice": "required", "max_output_tokens": 200, "temperature": 0})
+
+
+def r_stream_eof():
+    return _stream_end("/v1/responses", {"input": "Say OK.", "max_output_tokens": 32, "temperature": 0})
+
+
+def chat_tools_stream_eof():
+    return _stream_end("/v1/chat/completions", {"messages": msgs("What is the weather in Paris?"), "tools": [WEATHER],
+                                                "tool_choice": "required", "max_tokens": 120, "temperature": 0})
+
+
+def a_tools_stream_eof():
+    return _stream_end("/v1/messages", {"messages": msgs("What is the weather in Paris?"), "tools": [A_WEATHER],
+                                        "tool_choice": {"type": "any"}, "max_tokens": 120, "temperature": 0})
+
+
+def r_tools_stream_sdk():
+    # The official SDK reads a Responses stream until the server ends the body.
+    sdk = oc.with_options(timeout=httpx.Timeout(300, read=30))
+    t0 = time.time()
+    seen, t_term, err = [], None, None
+    try:
+        for ev in sdk.responses.create(model=MODEL, input="What is the weather in Paris?", tools=[R_WEATHER],
+                                       tool_choice="required", max_output_tokens=200, temperature=0, stream=True):
+            seen.append(ev.type)
+            if ev.type in ("response.completed", "response.incomplete", "response.failed") and t_term is None:
+                t_term = time.time() - t0
+    except Exception as e:  # noqa: BLE001
+        err = f"{type(e).__name__}: {e}"
+    t_end = time.time() - t0
+    ok = err is None and t_term is not None
+    return ok, (f"terminal event after {t_term and round(t_term, 1)} s; the for-loop ended after {round(t_end, 1)} s"
+                f"{' with ' + err if err else ''}; {len(seen)} events, last={seen[-1] if seen else None}")
 
 
 # ---------------------------------------------------------------- Ollama (no official SDK needed: plain JSON)
@@ -803,6 +870,11 @@ CHECKS = [
     ("responses_stream_complete", r_stream_complete),
     ("responses_tools_complete", r_tools_complete),
     ("responses_tools_stream_complete", r_tools_stream_complete),
+    ("responses_tools_stream_eof", r_tools_stream_eof),
+    ("responses_tools_stream_sdk", r_tools_stream_sdk),
+    ("responses_stream_eof", r_stream_eof),
+    ("chat_tools_stream_eof", chat_tools_stream_eof),
+    ("anthropic_tools_stream_eof", a_tools_stream_eof),
     ("ollama_chat", o_chat),
     ("ollama_chat_stream", o_chat_stream),
     ("concurrent_chat", concurrent_chat),
