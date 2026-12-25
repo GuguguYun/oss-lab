@@ -1,0 +1,65 @@
+name: acme.sh dns plugins against real DNS servers
+
+# dns-01 through acme.sh's plugin for a DNS server running on the runner
+# (BIND via nsupdate, Knot via knsupdate, PowerDNS API, NSD zone file,
+# Technitium API), pebble validating against that server; wildcard + apex
+# (two values at one name), three names, renew; records left behind and a
+# foreign TXT value at the same name are listed after each step.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        default: 'acmesh-official/acme.sh@3.1.8'
+      new:
+        default: 'acmesh-official/acme.sh@dev'
+      servers:
+        default: '["bind","knot","pdns","nsd","technitium"]'
+      runner:
+        default: 'ubuntu-24.04'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plug:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        srv: ${{ fromJSON(inputs.servers) }}
+    name: ${{ matrix.srv }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: DNS server
+        run: scripts/acmesh/dnssrv.sh ${{ matrix.srv }} | tee env.txt
+      - name: Pebble
+        run: |
+          sudo apt-get install -y -qq socat >/dev/null
+          PEBBLE_DNS=127.0.0.1:53 scripts/acmesh/env.sh pebble | tee -a env.txt
+      - name: Sources
+        run: |
+          o='${{ inputs.old }}'; n='${{ inputs.new }}'
+          scripts/acmesh/env.sh src "${o%@*}" "${o#*@}" /opt/src-old | tee -a env.txt
+          scripts/acmesh/env.sh src "${n%@*}" "${n#*@}" /opt/src-new | tee -a env.txt
+      - name: Scenarios
+        run: |
+          scripts/acmesh/plug.sh old /opt/src-old out/old
+          scripts/acmesh/plug.sh new /opt/src-new out/new
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.srv }}"; echo '```'; cat env.txt; echo; cat out/*/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cp /opt/pebble/pebble.log out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plug-${{ matrix.srv }}
+          path: |
+            out/
+            env.txt

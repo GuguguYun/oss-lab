@@ -33,7 +33,7 @@ pebble)
   nohup ../pebble-challtestsrv.bin -http01 "" -https01 "" -tlsalpn01 "" -doh "" -dnsserver :8053 \
     -management :8055 -defaultIPv4 127.0.0.1 -defaultIPv6 "" >../challtestsrv.log 2>&1 &
   PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 PEBBLE_AUTHZREUSE=0 PEBBLE_ALTERNATE_ROOTS=1 \
-    nohup ../pebble.bin -config test/config/pebble-config.json -dnsserver 127.0.0.1:8053 -strict \
+    nohup ../pebble.bin -config test/config/pebble-config.json -dnsserver "${PEBBLE_DNS:-127.0.0.1:8053}" -strict \
     >../pebble.log 2>&1 &
   for i in $(seq 60); do
     if curl -ksf https://localhost:14000/dir >/dev/null; then break; fi
