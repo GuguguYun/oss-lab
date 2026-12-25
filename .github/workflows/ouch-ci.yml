@@ -1,0 +1,80 @@
+name: ouch ci
+
+# Copy of ouch-org/ouch .github/workflows/pr-workflow.yml (rustfmt nightly, clippy -D warnings,
+# cargo test --locked with the PR feature set) for any repo@ref, plus native arm64 Linux,
+# macOS and Windows test jobs with default features and one with all features off.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/ouch
+      ref:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  rustfmt-nightly-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='%H %s'
+      - name: "Cargo: fmt"
+        run: |
+          rustup toolchain install nightly --profile minimal -c rustfmt
+          cargo +nightly fmt -- --check
+
+  clippy-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='%H %s'
+      - name: "Cargo: clippy"
+        run: |
+          rustup toolchain install stable --profile minimal -c clippy
+          cargo +stable clippy -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            flags: ""
+          - os: ubuntu-latest
+            flags: "--no-default-features"
+          - os: ubuntu-24.04-arm
+            flags: ""
+          - os: macos-latest
+            flags: ""
+          - os: windows-latest
+            flags: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='%H %s'
+        shell: bash
+      - name: Install Rust
+        shell: bash
+        run: |
+          command -v rustup || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Test on stable
+        shell: bash
+        run: |
+          export PATH=$HOME/.cargo/bin:$PATH
+          rustup toolchain install stable --profile minimal
+          cargo +stable test --locked --profile fast ${{ matrix.flags }} 2>&1 | tee test.log | grep -E "^test result|FAILED|panicked|lzip" | head -60
+          grep -q "test result: FAILED" test.log && exit 1 || true
+          grep -E "^error" test.log && exit 1 || true
+          grep -c "^test result: ok" test.log
