@@ -31,6 +31,7 @@ var (
 	tokens = flag.Int("tokens", 16, "default tokens per reply")
 	word   = flag.String("word", "hi ", "text of one token")
 	dim    = flag.Int("dim", 384, "embedding dimension")
+	capTok = flag.Int("cap", 0, "if > 0, never reply with more than this many tokens")
 	quiet  = flag.Bool("quiet", true, "no per-request log")
 	boot   = flag.Duration("boot", 0, "sleep before listening (process start cost)")
 	load   = flag.Duration("load", 0, "after listening, answer 503 'Loading model' for this long (like llama-server)")
@@ -84,6 +85,9 @@ func nTokens(r req) int {
 		n = r.MaxCompTokens
 	} else if r.MaxTokens > 0 {
 		n = r.MaxTokens
+	}
+	if *capTok > 0 && n > *capTok {
+		n = *capTok
 	}
 	return n
 }
