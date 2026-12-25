@@ -108,6 +108,8 @@ jobs:
           done
           echo "## fake reply: ${{ inputs.chunks }} pieces of 'lorem ipsum dolor ', newline every ${{ inputs.newline_every }}, ${{ inputs.delay_ms }} ms apart" >> "$GITHUB_STEP_SUMMARY"
           python lab/scripts/avante/report.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp /tmp/fake.log /tmp/out/fake.log
+          python3 -c "import json,collections; r=[json.loads(l) for l in open('/tmp/fake.log')]; print('fake server saw', len(r), 'requests', dict(collections.Counter(x['path'] for x in r)))" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
