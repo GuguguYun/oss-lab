@@ -1,0 +1,87 @@
+name: fabric perf
+
+# danielmiessler/fabric CLI overhead against local fake OpenAI-compatible servers (fixed replies, no key,
+# no cost). Three vendors configured (OpenAI default, Groq, Mistral), all fake. See scripts/fabric/bench.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: danielmiessler/fabric
+      ref:
+        default: main
+      head_repo:
+        default: ""
+      head:
+        default: ""
+      delays:
+        default: "0,300"
+      rounds:
+        default: "3"
+      runs:
+        default: "10"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: main
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: main/go.mod
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: |
+          sudo apt-get install -y -qq strace >/dev/null
+          sides=()
+          for s in main head; do
+            [ -d $s ] || continue
+            (cd $s && go build -o /tmp/fabric-$s ./cmd/fabric)
+            echo "- $s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            sides+=(--side $s=/tmp/fabric-$s)
+          done
+          echo "SIDES=${sides[*]}" >> "$GITHUB_ENV"
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        run: |
+          mkdir -p /tmp/flog /tmp/fout
+          python lab/scripts/client11/fake_openai.py --port 18080 --model-ids fake-model --chunks 20 --log /tmp/flog/OpenAI.log &
+          python lab/scripts/client11/fake_openai.py --port 18081 --model-ids groq-a,groq-b --chunks 20 --log /tmp/flog/Groq.log &
+          python lab/scripts/client11/fake_openai.py --port 18082 --model-ids mistral-a --chunks 20 --log /tmp/flog/Mistral.log &
+          sleep 1
+          python lab/scripts/fabric/bench.py $SIDES --repo main --logdir /tmp/flog --delays "${{ inputs.delays }}" \
+            --rounds ${{ inputs.rounds }} --runs ${{ inputs.runs }} --out /tmp/fout/fabric-perf.md
+          cat /tmp/fout/fabric-perf.md >> "$GITHUB_STEP_SUMMARY"
+          echo "## strace (main)" >> "$GITHUB_STEP_SUMMARY"
+          bash lab/scripts/fabric/strace.sh /tmp/fabric-main /tmp/fout | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fabric-perf
+          path: /tmp/fout

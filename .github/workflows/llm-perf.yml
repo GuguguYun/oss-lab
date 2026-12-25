@@ -1,0 +1,94 @@
+name: llm perf
+
+# simonw/llm CLI overhead against a local fake OpenAI-compatible server (fixed replies, no key, no cost).
+# Sides: main (or a branch) and the last PyPI release, each in its own venv; see scripts/llm/bench.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: simonw/llm
+      ref:
+        default: main
+      head_repo:
+        default: ""
+      head:
+        default: ""
+      release:
+        default: "0.38"
+      phases:
+        default: "startup,importtime,convo,chat,logs"
+      rounds:
+        default: "3"
+      runs:
+        default: "10"
+      turns:
+        default: "200"
+      singles:
+        default: "3000"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: main
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install sides
+        run: |
+          sides=()
+          python -m venv /tmp/v-main && /tmp/v-main/bin/pip install -q ./main
+          echo "- main: $(git -C main log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          sides+=(--side main=/tmp/v-main/bin/llm)
+          if [ -d head ]; then
+            python -m venv /tmp/v-head && /tmp/v-head/bin/pip install -q ./head
+            echo "- head: $(git -C head log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            sides+=(--side head=/tmp/v-head/bin/llm)
+          fi
+          if [ -n "${{ inputs.release }}" ]; then
+            python -m venv /tmp/v-rel && /tmp/v-rel/bin/pip install -q "llm==${{ inputs.release }}"
+            echo "- release: llm ${{ inputs.release }} from PyPI" | tee -a "$GITHUB_STEP_SUMMARY"
+            sides+=(--side rel-${{ inputs.release }}=/tmp/v-rel/bin/llm)
+          fi
+          echo "SIDES=${sides[*]}" >> "$GITHUB_ENV"
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+          python --version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 --log /tmp/fake.log > /tmp/fake.out 2>&1 &
+          sleep 1
+          python lab/scripts/llm/bench.py $SIDES --port 18080 --fake-log /tmp/fake.log \
+            --phases "${{ inputs.phases }}" --rounds ${{ inputs.rounds }} --runs ${{ inputs.runs }} \
+            --turns ${{ inputs.turns }} --singles ${{ inputs.singles }} --out /tmp/llm-perf
+          cat /tmp/llm-perf.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llm-perf
+          path: |
+            /tmp/llm-perf.*
+            /tmp/fake.log
