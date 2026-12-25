@@ -6,7 +6,8 @@ name: dhcpcd CI copy
 #     --sanitize) x (no CPPFLAGS, -DSMALL), make, make tests
 #   - Ubuntu latest / 22.04: configure, make, make tests (libudev-dev)
 #   - clang-format v21 check of src/ (RafikFarhad/clang-format-github-action@v6)
-# plus an extra Ubuntu 24.04 arm64 build.
+# plus an extra Ubuntu 24.04 arm64 build.  The macOS image is an input
+# because macos-26 runners can sit in the queue for a long time.
 
 on:
   workflow_dispatch:
@@ -15,6 +16,9 @@ on:
         default: NetworkConfiguration/dhcpcd
       ref:
         default: master
+      macos:
+        description: macOS runner (upstream uses macos-26)
+        default: macos-26
 
 permissions:
   contents: read
@@ -27,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ macos-26 ]
+        os: [ "${{ inputs.macos }}" ]
         args:
           - --sanitize
           - --disable-ipv4
