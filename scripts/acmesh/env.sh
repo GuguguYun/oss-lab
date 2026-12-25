@@ -36,8 +36,8 @@ pebble)
     nohup ../pebble.bin -config test/config/pebble-config.json -dnsserver 127.0.0.1:8053 -strict \
     >../pebble.log 2>&1 &
   for i in $(seq 60); do
-    curl -ksf https://localhost:14000/dir >/dev/null && curl -sf http://127.0.0.1:8055/ -o /dev/null -w '' 2>/dev/null; \
-    curl -ksf https://localhost:14000/dir >/dev/null && break; sleep 1
+    if curl -ksf https://localhost:14000/dir >/dev/null; then break; fi
+    sleep 1
   done
   curl -ksf https://localhost:14000/dir
   echo
