@@ -84,7 +84,7 @@ def tool_calls(body, done):
             "index": j,
             "id": f"call_{k:04d}",
             "type": "function",
-            "function": {"name": fn["name"], "arguments": os.environ.get("TOOL_ARGS") or json.dumps(fill(fn.get("parameters"), k))},
+            "function": {"name": fn["name"], "arguments": (os.environ.get("TOOL_ARGS") or "").replace("{k}", str(k)) or json.dumps(fill(fn.get("parameters"), k))},
         })
     return calls
 
@@ -153,6 +153,13 @@ class H(BaseHTTPRequestHandler):
             entry = {"seq": next(seq), "path": self.path, "arrive": t_arrive, "done": time.time(), "bytes": n}
             LOG.write(json.dumps(entry) + "\n")
             return self._send(404, {"error": {"message": "only chat/completions"}})
+        if os.environ.get("DUMP_DIR"):
+            k = int(os.environ.get("DUMP_N", "3"))
+            os.makedirs(os.environ["DUMP_DIR"], exist_ok=True)
+            existing = len(os.listdir(os.environ["DUMP_DIR"]))
+            if existing < k:
+                with open(os.path.join(os.environ["DUMP_DIR"], f"req-{existing + 1:03d}.json"), "wb") as f:
+                    f.write(raw)
         if DELAY:
             time.sleep(DELAY)
         msg, finish = reply(body)
