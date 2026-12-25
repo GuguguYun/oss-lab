@@ -1,0 +1,75 @@
+name: lightrag perf
+
+# LightRAG document ingestion overhead with default file storages, a fake LLM and a fake
+# embedding function (no network, no API key). Exploration.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: HKUDS/LightRAG
+      ref:
+        default: main
+      runs:
+        description: "space separated MODE:N[:delay] list"
+        default: "seq:400 batch:400 batch:200:0.2"
+      profile:
+        description: "MODE:N to run under cProfile ('' = none)"
+        default: "seq:300"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: target
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          echo "- ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pip install -q ./target/lightrag-cli ./target
+          pip freeze | grep -i -E "^(lightrag|lightrag-hku|nano-vectordb|networkx|numpy|tiktoken)=" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -I -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')" || true
+      - name: Runs
+        run: |
+          cd /tmp
+          for spec in ${{ inputs.runs }}; do
+            IFS=: read -r mode n delay <<< "$spec"
+            rm -rf /tmp/w-$mode-$n; mkdir -p /tmp/res
+            /usr/bin/time -v python -I $GITHUB_WORKSPACE/lab/scripts/lightrag/bench.py /tmp/res/w-$mode-$n $mode $n ${delay:-0} 2> /tmp/res/time-$mode-$n.txt | tee /tmp/res/log-$mode-$n.txt | grep -v '^{' | cut -c1-2000
+            grep -E 'Elapsed|Maximum resident|User time|System time' /tmp/res/time-$mode-$n.txt
+            { echo "### $spec"; echo '```'; grep -E '^\{|^RESULT' /tmp/res/log-$mode-$n.txt | cut -c1-1500; grep -E 'Elapsed|Maximum resident|User time|System time|File system outputs' /tmp/res/time-$mode-$n.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            tail -5 /tmp/res/time-$mode-$n.txt
+          done
+      - name: Profile
+        if: inputs.profile != ''
+        run: |
+          cd /tmp
+          IFS=: read -r mode n delay <<< "${{ inputs.profile }}"
+          rm -rf /tmp/p; mkdir -p /tmp/res
+          python -I -m cProfile -o /tmp/res/prof.out $GITHUB_WORKSPACE/lab/scripts/lightrag/bench.py /tmp/p/w $mode $n ${delay:-0} > /tmp/res/prof-log.txt 2>&1 || true
+          python -I -c "import pstats; s=pstats.Stats('/tmp/res/prof.out'); s.sort_stats('tottime').print_stats(35); s.sort_stats('cumulative').print_stats(60)" > /tmp/res/prof.txt
+          { echo "### cProfile ${{ inputs.profile }} (tottime)"; echo '```'; grep -A 40 'Ordered by: internal time' /tmp/res/prof.txt | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: lightrag-perf
+          path: |
+            /tmp/res
+            !/tmp/res/w-*

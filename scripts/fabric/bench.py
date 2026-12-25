@@ -50,7 +50,7 @@ def main():
     ap.add_argument("--side", action="append", required=True, help="label=path/to/fabric")
     ap.add_argument("--repo", required=True, help="checkout with data/patterns")
     ap.add_argument("--logdir", required=True)
-    ap.add_argument("--delays", default="0,300")
+    ap.add_argument("--delays", default="0:0:0,300:300:300", help="per-vendor /models delay ms OpenAI:Groq:Mistral, comma separated")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--out", required=True)
@@ -83,16 +83,28 @@ def main():
         ("-p summarize --stream", ["-p", "summarize", "--stream"]),
         ("-p summarize -m fake-model", ["-p", "summarize", "-m", "fake-model"]),
         ("-p summarize -V OpenAI -m fake-model", ["-p", "summarize", "-V", "OpenAI", "-m", "fake-model"]),
+        ("-p summarize -V groq -m GROQ-A", ["-p", "summarize", "-V", "groq", "-m", "GROQ-A"]),
+        ("-p summarize -V OpenAI -m groq-a (wrong vendor)", ["-p", "summarize", "-V", "OpenAI", "-m", "groq-a"]),
         ("-L (list models)", ["-L"]),
     ]
     md = []
+    outs = {}
     for s, exe in sides.items():
         for c, args in cmds:  # sanity + per-run request counts
             for p in logs.values():
                 pathlib.Path(p).write_text("")
             r = subprocess.run([exe, *args], env=env, input=b"hello world", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            outs[(s, c)] = (r.returncode, r.stdout, r.stderr)
             if r.returncode:
                 print(f"[{s}] {c}: rc={r.returncode}\n{r.stderr.decode()[-1500:]}")
+    if len(sides) > 1:
+        md.append("\n## same exit code and output on every side?\n")
+        names = list(sides)
+        for c, _ in cmds:
+            ref = outs[(names[0], c)]
+            same = all(outs[(x, c)][:2] == ref[:2] for x in names[1:])
+            errs = " / ".join(outs[(x, c)][2].decode(errors="replace").strip().splitlines()[-1][:120] if outs[(x, c)][2].strip() else "-" for x in names)
+            md.append(f"- `fabric {c}`: rc {[outs[(x, c)][0] for x in names]}, stdout {'same' if same else 'DIFFERENT'}; last stderr line: {errs}")
     md.append("\n## requests each fabric run sends (per vendor: model-list calls / chat calls)\n")
     md.append("| command | " + " | ".join(f"{s}" for s in sides) + " |")
     md.append("|---|" + "---|" * len(sides))
@@ -108,9 +120,11 @@ def main():
             row.append(", ".join(f"{v} {m}/{ch}" for v, (m, ch) in n.items()))
         md.append(f"| `fabric {c}` | " + " | ".join(row) + " |")
 
-    for delay in [float(x) for x in a.delays.split(",")]:
-        for port in PORTS.values():
-            setcfg(port, models_delay_ms=delay)
+    for spec in a.delays.split(","):
+        ds = [float(x) for x in spec.split(":")]
+        for (v, port), d in zip(PORTS.items(), ds):
+            setcfg(port, models_delay_ms=d)
+        delay = spec
         res = {(s, c): [] for s in sides for c, _ in cmds}
         for _ in range(a.rounds):
             for c, args in cmds:
@@ -119,7 +133,7 @@ def main():
                         t = time.perf_counter()
                         subprocess.run([exe, *args], env=env, input=b"hello world", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                         res[(s, c)].append((time.perf_counter() - t) * 1000)
-        md.append(f"\n## wall ms, median (p10–p90), each fake /models answer delayed {delay:.0f} ms\n")
+        md.append(f"\n## wall ms, median (p10–p90); /models answer delay OpenAI:Groq:Mistral = {delay} ms\n")
         md.append("| command | " + " | ".join(sides) + " |")
         md.append("|---|" + "---|" * len(sides))
         for c, _ in cmds:

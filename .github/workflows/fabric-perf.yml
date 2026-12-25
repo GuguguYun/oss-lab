@@ -15,7 +15,7 @@ on:
       head:
         default: ""
       delays:
-        default: "0,300"
+        default: "0:0:0,300:300:300,150:900:400"
       rounds:
         default: "3"
       runs:

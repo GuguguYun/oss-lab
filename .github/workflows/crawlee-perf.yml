@@ -1,0 +1,94 @@
+name: crawlee perf
+
+# crawlee-python crawling a local static site (nginx), per-page CPU cost, connections used and
+# storage written, against a plain httpx + BeautifulSoup baseline. Exploration.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: apify/crawlee-python
+      ref:
+        default: master
+      pages:
+        default: "2000"
+      variants:
+        default: "baseline bs-fs bs-mem parsel-fs parsel-mem http-mem"
+      rounds:
+        default: "3"
+      concurrency:
+        description: "fixed concurrency (0 = library default autoscaling)"
+        default: "0"
+      profile:
+        default: "bs-fs"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: target
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          echo "- ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pip install -q "./target[beautifulsoup,parsel]" httpx beautifulsoup4
+          pip freeze | grep -i -E "^(crawlee|impit|httpx|beautifulsoup4|parsel|lxml)=" | tee -a "$GITHUB_STEP_SUMMARY"
+          which nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx-core; }
+          nproc | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Site
+        run: |
+          python -I lab/scripts/crawl/gen_site.py /tmp/site ${{ inputs.pages }}
+          bash lab/scripts/crawl/nginx.sh /tmp/site
+      - name: Runs
+        run: |
+          mkdir -p /tmp/res; cd /tmp/res
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            for v in ${{ inputs.variants }}; do
+              rm -rf storage; : > /tmp/ng/access.log
+              line=$(python -I $GITHUB_WORKSPACE/lab/scripts/crawl/crawlee_bench.py $v http://127.0.0.1:8080 ${{ inputs.pages }} ${{ inputs.concurrency }} 2>/tmp/res/err-$v-$r.txt | grep '^RESULT' | sed 's/^RESULT //')
+              conns=$(awk '{print $1}' /tmp/ng/access.log | sort -u | wc -l); reqs=$(wc -l < /tmp/ng/access.log)
+              echo "{\"round\": $r, \"conns\": $conns, \"http_requests\": $reqs, \"r\": $line}" | tee -a /tmp/res/results.jsonl
+            done
+          done
+          python -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, statistics as st, collections
+          rows = [json.loads(l) for l in open('/tmp/res/results.jsonl') if '"r": {' in l]
+          by = collections.defaultdict(list)
+          for x in rows: by[x['r']['variant']].append(x)
+          print('| variant | pages | wall s median (min–max) | CPU s median | CPU ms/page | connections | HTTP requests | storage files / MB | RSS MB |')
+          print('|---|---|---|---|---|---|---|---|---|')
+          for v, xs in by.items():
+              w = [x['r']['wall_s'] for x in xs]; c = [x['r']['cpu_s'] for x in xs]
+              print(f"| {v} | {xs[0]['r']['pages']} | {st.median(w):.2f} ({min(w):.2f}–{max(w):.2f}) | {st.median(c):.2f} | {st.median([x['r']['ms_cpu_per_page'] for x in xs]):.2f} | {st.median([x['conns'] for x in xs])} | {st.median([x['http_requests'] for x in xs])} | {xs[0]['r']['storage_files']} / {xs[0]['r']['storage_bytes']/1e6:.1f} | {xs[0]['r']['maxrss_mb']} |")
+          PY
+      - name: Profile
+        if: inputs.profile != ''
+        run: |
+          cd /tmp/res; rm -rf storage
+          python -I -m cProfile -o /tmp/res/prof.out $GITHUB_WORKSPACE/lab/scripts/crawl/crawlee_bench.py ${{ inputs.profile }} http://127.0.0.1:8080 ${{ inputs.pages }} ${{ inputs.concurrency }} > /tmp/res/prof-log.txt 2>&1 || true
+          python -I -c "import pstats; s=pstats.Stats('/tmp/res/prof.out'); s.sort_stats('tottime').print_stats(40); s.sort_stats('cumulative').print_stats(80)" > /tmp/res/prof.txt
+          { echo "### cProfile ${{ inputs.profile }} (tottime)"; echo '```'; grep -A 45 'Ordered by: internal time' /tmp/res/prof.txt | sed 's#/opt/hostedtoolcache/Python/[^/]*/x64/lib/python3.12/site-packages/##' | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: crawlee-perf
+          path: |
+            /tmp/res
+            !/tmp/res/storage
