@@ -1,0 +1,77 @@
+name: acme.sh pebble lifecycle explore
+
+# acme.sh against a local pebble (strict) + pebble-challtestsrv, a whole
+# certificate lifecycle (http-01 standalone, dns-01 wildcard, SAN, RSA,
+# --preferred-chain onto pebble's alternate root, --cert-profile,
+# --install-cert + reloadcmd, --renew --force, --cron, --renew-all --force,
+# --revoke, --remove), run by each shell (bash, dash, busybox ash, mksh)
+# with each fetcher (curl, GNU wget, wget2, busybox wget), for two acme.sh
+# refs on the same runner, plus the newer ref renewing the older ref's home.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        default: 'acmesh-official/acme.sh@3.1.8'
+      new:
+        default: 'acmesh-official/acme.sh@dev'
+      shells:
+        default: 'bash dash busybox mksh'
+      fetchers:
+        default: '["curl","wget","wget2","bbwget"]'
+      runners:
+        default: '["ubuntu-24.04"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        fx: ${{ fromJSON(inputs.fetchers) }}
+    name: ${{ matrix.runner }} ${{ matrix.fx }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: scripts/acmesh/env.sh deps | tee env.txt
+      - name: Pebble
+        run: scripts/acmesh/env.sh pebble | tee -a env.txt
+      - name: Sources
+        run: |
+          o='${{ inputs.old }}'; n='${{ inputs.new }}'
+          scripts/acmesh/env.sh src "${o%@*}" "${o#*@}" /opt/src-old | tee -a env.txt
+          scripts/acmesh/env.sh src "${n%@*}" "${n#*@}" /opt/src-new | tee -a env.txt
+      - name: Scenarios
+        run: |
+          for s in ${{ inputs.shells }}; do
+            scripts/acmesh/scen.sh old /opt/src-old "$s" ${{ matrix.fx }} "out/old-$s"
+            scripts/acmesh/scen.sh new /opt/src-new "$s" ${{ matrix.fx }} "out/new-$s"
+            scripts/acmesh/scen.sh up /opt/src-new "$s" ${{ matrix.fx }} "out/up-$s" "$(cat out/old-$s/home)" renew
+          done
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.runner }} / ${{ matrix.fx }}"
+            echo '```'
+            cat env.txt
+            for s in ${{ inputs.shells }}; do echo; for v in old new up; do cat "out/$v-$s/summary.txt" 2>/dev/null; done; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cp /opt/pebble/pebble.log /opt/pebble/challtestsrv.log out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acmesh-${{ matrix.runner }}-${{ matrix.fx }}
+          path: |
+            out/
+            env.txt
