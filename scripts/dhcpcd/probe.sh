@@ -52,7 +52,7 @@ build() {
 }
 
 cleanup() {
-	pkill -f '/opt/[^ ]*/sbin/dhcpcd' 2>/dev/null
+	pkill -x dhcpcd 2>/dev/null
 	pkill -x kea-dhcp6 2>/dev/null
 	pkill -x radvd 2>/dev/null
 	pkill -f 'dnsmasq.*--interface=vs' 2>/dev/null
@@ -80,10 +80,16 @@ EOF
 }
 
 kea_start() { # kea_start <tag>
-	KEA_LOCKFILE_DIR=none KEA_PIDFILE_DIR="$OUT" \
-		ip netns exec srv kea-dhcp6 -c "$OUT/kea-$1.json" \
+	# Ubuntu's AppArmor profile for kea-dhcp6 only allows /etc/kea and
+	# /run/kea, so the config and PID file live there.
+	mkdir -p /run/kea
+	cp "$OUT/kea-$1.json" "/etc/kea/probe-$1.json"
+	KEA_LOCKFILE_DIR=none KEA_PIDFILE_DIR=/run/kea \
+		ip netns exec srv kea-dhcp6 -c "/etc/kea/probe-$1.json" \
 		>>"$OUT/kea.log" 2>&1 &
 	KEA=$!
+	sleep 2
+	kill -0 "$KEA" 2>/dev/null || echo "KEA $1 FAILED: $(tail -2 "$OUT/kea.log")" | tee -a "$OUT/summary.txt"
 }
 
 snap() { # snap <tag>
@@ -94,7 +100,7 @@ snap() { # snap <tag>
 	pd=$(ip -n cli -6 -o addr show dev dn0 scope global 2>/dev/null | awk '{print $4}' | sort | paste -sd, -)
 	d4=$(ip -n cli -4 route show default 2>/dev/null | awk '{print $3}' | paste -sd, -)
 	d6=$(ip -n cli -6 route show default 2>/dev/null | wc -l)
-	np=$(pgrep -f "/opt/$NAME/sbin/dhcpcd" | wc -l)
+	np=$(pgrep -x dhcpcd | wc -l)
 	printf '%-10s | v4=%-16s | na=%-22s | slaac=%s | dn0=%-28s | def4=%-9s | def6=%s | procs=%s\n' \
 		"$t" "${v4:--}" "${na:--}" "$sl" "${pd:--}" "${d4:--}" "$d6" "$np" | tee -a "$OUT/summary.txt"
 	{
@@ -103,8 +109,26 @@ snap() { # snap <tag>
 		ip -n cli addr
 		ip -n cli -4 route
 		ip -n cli -6 route
-		pgrep -af "/opt/$NAME/sbin/dhcpcd"
+		pgrep -ax dhcpcd
 	} >>"$OUT/snap.txt" 2>&1
+}
+
+stop_mgr() { # stop_mgr <pid> <dhcpcd> <conf>
+	local mgr=$1 i rc
+	timeout 30 ip netns exec cli "$2" -f "$3" -x >>"$OUT/ctl.log" 2>&1
+	echo "dhcpcd -x: $?" | tee -a "$OUT/summary.txt"
+	for i in $(seq 1 20); do
+		kill -0 "$mgr" 2>/dev/null || break
+		sleep 1
+	done
+	if kill -0 "$mgr" 2>/dev/null; then
+		echo "manager still running 20s after -x" | tee -a "$OUT/summary.txt"
+		pgrep -ax dhcpcd | tee -a "$OUT/summary.txt"
+		top -b -n1 | grep dhcpcd | head -5 | tee -a "$OUT/summary.txt"
+		kill -TERM "$mgr"; sleep 3; kill -KILL "$mgr" 2>/dev/null
+	fi
+	wait "$mgr"; rc=$?
+	echo "manager exit status: $rc" | tee -a "$OUT/summary.txt"
 }
 
 scen() {
@@ -128,7 +152,10 @@ scen() {
 	ip netns exec srv sysctl -qw net.ipv6.conf.all.forwarding=1
 	ip -n cli link add dn0 type dummy
 	ip -n cli link set dn0 up
-	sleep 3
+	# carrier on both ends so vs has a link-local address before Kea and
+	# radvd open their sockets
+	ip -n cli link set vc up
+	sleep 4
 
 	ip netns exec srv dnsmasq --keep-in-foreground --conf-file=/dev/null \
 		--port=0 --interface=vs --bind-interfaces \
@@ -194,7 +221,16 @@ EOF
 	echo "dhcpcd manager pid $MGR ($("$D" --version | head -1))"
 
 	sleep 25; snap bound
-	sleep 50; snap renewed
+	sleep 30; snap renewed
+	# somebody else removes the delegated address from dn0
+	local pd1
+	pd1=$(ip -n cli -6 -o addr show dev dn0 scope global | awk '{print $4; exit}')
+	if [ -n "$pd1" ]; then
+		ip -n cli addr del "$pd1" dev dn0
+		echo "deleted $pd1 from dn0" | tee -a "$OUT/summary.txt"
+	fi
+	sleep 8; snap extdel
+	sleep 25; snap extdelrn
 	ip -n cli link set vc address 02:00:00:00:50:03
 	sleep 15; snap mac
 	kill "$KEA"; wait "$KEA" 2>/dev/null
@@ -204,26 +240,22 @@ EOF
 	sleep 6; snap carrierdn
 	ip -n srv link set vs up
 	sleep 25; snap carrierup
-	ip netns exec cli "$D" -f "$conf" -k vc >>"$OUT/ctl.log" 2>&1
+	timeout 30 ip netns exec cli "$D" -f "$conf" -k vc >>"$OUT/ctl.log" 2>&1
 	echo "dhcpcd -k vc: $?" | tee -a "$OUT/summary.txt"
 	sleep 6; snap release
-	ip netns exec cli "$D" -f "$conf" -x >>"$OUT/ctl.log" 2>&1
-	echo "dhcpcd -x: $?" | tee -a "$OUT/summary.txt"
-	local i
-	for i in $(seq 1 20); do
-		kill -0 "$MGR" 2>/dev/null || break
-		sleep 1
-	done
-	if kill -0 "$MGR" 2>/dev/null; then
-		echo "manager still running after -x" | tee -a "$OUT/summary.txt"
-		pgrep -af "/opt/$NAME/sbin/dhcpcd" | tee -a "$OUT/summary.txt"
-		kill -TERM "$MGR"; sleep 3; kill -KILL "$MGR" 2>/dev/null
-	fi
-	wait "$MGR"; rc=$?
-	echo "manager exit status: $rc" | tee -a "$OUT/summary.txt"
+	stop_mgr "$MGR" "$D" "$conf"
+	# second start: persistent lease files on disk
+	ip netns exec cli "$D" -f "$conf" -c "$hook" -B -d -j "$OUT/dhcpcd2.log" \
+		>"$OUT/dhcpcd2.stderr" 2>&1 &
+	MGR=$!
+	sleep 25; snap restart
+	timeout 30 ip netns exec cli "$D" -f "$conf" -n vc >>"$OUT/ctl.log" 2>&1
+	echo "dhcpcd -n vc: $?" | tee -a "$OUT/summary.txt"
+	sleep 15; snap rebind
+	stop_mgr "$MGR" "$D" "$conf"
 	snap exited
 	grep -E 'SIGSYS|seccomp|Bad system call|segfault|sanitizer|ERROR|assert|abort' \
-		"$OUT/dhcpcd.log" "$OUT/dhcpcd.stderr" 2>/dev/null | head -20 |
+		"$OUT"/dhcpcd*.log "$OUT"/dhcpcd*.stderr 2>/dev/null | grep -v "sandbox: seccomp" | head -20 |
 		sed 's/^/LOGHIT: /' | tee -a "$OUT/summary.txt"
 	ls "$OUT"/asan* >/dev/null 2>&1 &&
 		{ echo "ASAN REPORTS:"; head -60 "$OUT"/asan*; } | tee -a "$OUT/summary.txt"

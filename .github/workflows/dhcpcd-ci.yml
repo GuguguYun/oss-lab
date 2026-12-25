@@ -1,0 +1,93 @@
+name: dhcpcd CI copy
+
+# Copy of NetworkConfiguration/dhcpcd .github/workflows/build.yml and
+# format.yml (master, 2026-12-25) that checks out any <repo>@<ref>:
+#   - macOS: configure with each of the upstream matrix args (incl.
+#     --sanitize) x (no CPPFLAGS, -DSMALL), make, make tests
+#   - Ubuntu latest / 22.04: configure, make, make tests (libudev-dev)
+#   - clang-format v21 check of src/ (RafikFarhad/clang-format-github-action@v6)
+# plus an extra Ubuntu 24.04 arm64 build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: NetworkConfiguration/dhcpcd
+      ref:
+        default: master
+
+permissions:
+  contents: read
+
+env:
+  CC: clang
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ macos-26 ]
+        args:
+          - --sanitize
+          - --disable-ipv4
+          - --disable-arp
+          - --disable-ipv4ll
+          - --disable-ipv6
+          - --disable-dhcp6
+          - --disable-privsep
+        cppflags:
+          -
+          - -DSMALL
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+    - name: Commit
+      run: git log -1 --format='%H %s'
+    - name: Configure
+      run: CPPFLAGS="${{ matrix.cppflags }}" ./configure ${{ matrix.args }}
+    - name: Build
+      run: make
+    - name: Tests
+      run: make tests
+
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-22.04, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - name: Update packages
+      run: sudo apt update
+    - name: Install libudev-dev
+      run: sudo apt install -y libudev-dev
+    - uses: actions/checkout@v6
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+    - name: Commit
+      run: git log -1 --format='%H %s'
+    - name: Configure
+      run: ./configure
+    - name: Build
+      run: make
+    - name: Tests
+      run: make tests
+
+  clang-format-checking:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Commit
+        run: git log -1 --format='%H %s'
+      - uses: RafikFarhad/clang-format-github-action@v6
+        with:
+          style: "file"
+          sources: "src/*.h,src/*.c,src/**/*.h,src/**/*.c"

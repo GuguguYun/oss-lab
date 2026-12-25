@@ -1,7 +1,7 @@
 name: dhcpcd explore
 
 # Builds dhcpcd <ref> and <base> (plain, and with upstream's --sanitize ASan
-# build) and runs scripts/dhcpcd/probe.sh: one dhcpcd manager (privsep on)
+# build, seccomp off because ASan's own prctl() is not in the filter) and runs scripts/dhcpcd/probe.sh: one dhcpcd manager (privsep on)
 # against real servers in network namespaces -- dnsmasq (DHCPv4), Kea
 # (DHCPv6 IA_NA + IA_PD), radvd (RA with M/O flags, RDNSS, DNSSL) -- through
 # bind, renew, MAC change, server renumbering, carrier flap, release and exit,
@@ -51,8 +51,8 @@ jobs:
           case "${{ matrix.ver }}" in
             ref) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" dut ${{ inputs.extra }} ;;
             base) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.base }}" dut ${{ inputs.extra }} ;;
-            asan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" dut --sanitize ${{ inputs.extra }} ;;
-            baseasan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.base }}" dut --sanitize ${{ inputs.extra }} ;;
+            asan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" dut --sanitize --disable-seccomp ${{ inputs.extra }} ;;
+            baseasan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.base }}" dut --sanitize --disable-seccomp ${{ inputs.extra }} ;;
           esac | tee build.txt
           test "${PIPESTATUS[0]}" = 0
       - name: Scenario
