@@ -88,13 +88,18 @@ local update_buffer_lines = wrap(Utils, "update_buffer_lines", "update_buffer_li
 local check = { calls = 0, text_mismatch = 0, hl_mismatch = 0, examples = {} }
 local scratch_ns = vim.api.nvim_create_namespace("ab_check_scratch")
 local scratch_buf
-local function rows_of(line) return #vim.split(tostring(line), "\n") end
+-- A mark whose end is not after its start draws nothing (empty or inverted range, see
+-- nvim_buf_set_extmark docs).
+local function drawn(m)
+  local d = m[4]
+  local er, ec = d.end_row or m[2], d.end_col or m[3]
+  return er > m[2] or (er == m[2] and ec > m[3])
+end
 local function visible_marks(bufnr, ns, from_row, rows)
   local out = {}
   for _, m in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, ns, { from_row, 0 }, -1, { details = true })) do
     local d = m[4]
-    local empty = (d.end_row or m[2]) == m[2] and (d.end_col or m[3]) == m[3]
-    if not empty and rows[m[2]] then
+    if drawn(m) and rows[m[2]] then
       table.insert(out, string.format("%d:%d:%d:%d:%s", m[2], m[3], d.end_row or -1, d.end_col or -1, tostring(d.hl_group)))
     end
   end
@@ -178,8 +183,7 @@ local function result_marks(bufnr)
   local total, empty = 0, 0
   for _, m in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, ns, 0, -1, { details = true })) do
     total = total + 1
-    local d = m[4]
-    if (d.end_row or m[2]) == m[2] and (d.end_col or m[3]) == m[3] then empty = empty + 1 end
+    if not drawn(m) then empty = empty + 1 end
   end
   return total, empty
 end

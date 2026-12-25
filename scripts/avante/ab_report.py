@@ -72,7 +72,7 @@ metrics = [
     ("render_state calls", lambda r: stat(r, "render_state", "n")),
     ("render_state ms (turn total)", lambda r: stat(r, "render_state", "total")),
     ("extmarks in the result highlight namespace", lambda r: r and r.get("marks")),
-    ("of them zero-width", lambda r: r and r.get("empty_marks")),
+    ("of them drawing nothing (empty or inverted range)", lambda r: r and r.get("empty_marks")),
 ]
 
 for t in show:
