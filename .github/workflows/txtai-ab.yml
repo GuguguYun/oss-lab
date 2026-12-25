@@ -23,6 +23,8 @@ on:
         default: BeIR/trec-covid
       runner:
         default: ubuntu-24.04
+      hashseed:
+        default: "0"
 
 permissions:
   contents: read
@@ -75,6 +77,10 @@ jobs:
           print(len(t), 'docs')
           "
       - name: Measure
+        env:
+          # A fixed hash seed makes set and dict iteration order, and so the floating point sums over them, the same
+          # in every process, so search results of different sides and rounds can be compared bit for bit
+          PYTHONHASHSEED: ${{ inputs.hashseed }}
         run: |
           read -a sides < /tmp/sides
           mkdir -p /tmp/txtai-ab
