@@ -47,5 +47,5 @@ for label, path in files:
     if os.path.exists(pf):
         print(f"\n#### {label}: LuaJIT profile of one turn (top)\n")
         print("```")
-        print("".join(open(pf).readlines()[:45]))
+        print("".join(open(pf).readlines()[:120]))
         print("```")
