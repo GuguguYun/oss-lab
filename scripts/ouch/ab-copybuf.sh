@@ -65,7 +65,7 @@ for f in tree.tar.zst tree.tar tree.zip fs.7z; do
   for side in base head; do
     bin=BASE_BIN; [ $side = head ] && bin=HEAD_BIN
     rm -rf x-$side; mkdir x-$side; "${!bin}" decompress -y -q $f -d x-$side
-    (cd x-$side && find . -printf '%P %y %m %s %T@\n' | sort) > meta-$side.txt
+    (cd x-$side && find . -mindepth 1 -printf '%P %y %m %s %T@\n' | sort) > meta-$side.txt
   done
   diff -r x-base x-head >/dev/null && r1="same bytes" || r1="DIFFERENT bytes"
   cmp -s meta-base.txt meta-head.txt && r2="same names, modes, sizes, mtimes" || r2="DIFFERENT metadata ($(diff meta-base.txt meta-head.txt | head -3 | tr '\n' ' '))"
