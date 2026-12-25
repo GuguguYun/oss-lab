@@ -1,0 +1,77 @@
+name: koboldcpp ci
+
+# CI copy for LostRuins/koboldcpp (upstream has no PR CI; its Linux release workflows run
+# `make LLAMA_PORTABLE=1` / `koboldcpp.sh dist`). This builds the portable CPU libraries the same way
+# (koboldcpp_default, koboldcpp_failsafe, koboldcpp_noavx2 + koboldcpp_common), byte-compiles
+# koboldcpp.py, then starts the server from source with a small GGUF model and smoke-tests the
+# KoboldAI, OpenAI chat / completions / Responses (plain + stream), Anthropic and Ollama endpoints.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/koboldcpp
+      ref:
+        required: true
+      model_url:
+        default: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build (portable CPU, as the Linux release)
+        run: |
+          make LLAMA_PORTABLE=1 -j$(nproc) > /tmp/build.log 2>&1 || { tail -80 /tmp/build.log; exit 1; }
+          grep -i -E 'warning|error' /tmp/build.log | grep -v -i -E 'deprecat' | sort | uniq -c | sort -rn | head -20 || true
+          ls -la *.so
+      - name: Byte-compile koboldcpp.py
+        run: python -m py_compile koboldcpp.py && echo ok
+      - name: Smoke test
+        run: |
+          pip install -q jinja2 numpy
+          curl -sSL -o /tmp/model.gguf "${{ inputs.model_url }}"
+          python koboldcpp.py --model /tmp/model.gguf --port 5001 --contextsize 4096 --skiplauncher --usecpu --threads 4 > /tmp/srv.log 2>&1 &
+          for i in $(seq 1 180); do curl -sf http://127.0.0.1:5001/api/extra/version >/dev/null && break; sleep 1; done
+          curl -sf http://127.0.0.1:5001/api/extra/version; echo
+          fail=0
+          check() { # name, path, body, jq-like python expression on the parsed JSON
+            out=$(curl -s -m 120 -w '\n%{http_code}' -H 'content-type: application/json' -d "$3" "http://127.0.0.1:5001$2")
+            code=$(echo "$out" | tail -1); body=$(echo "$out" | sed '$d')
+            if [ "$code" = 200 ] && python -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if ($4) else 1)" "$body"; then
+              echo "PASS $1"; else echo "FAIL $1 ($code): ${body:0:400}"; fail=1; fi
+            echo "| $1 | $code | \`${body:0:160}\` |" >> "$GITHUB_STEP_SUMMARY"
+          }
+          echo "| check | http | body |" >> "$GITHUB_STEP_SUMMARY"; echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          check kobold-generate /api/v1/generate '{"prompt":"Hello","max_length":8}' 'd["results"][0]["text"] is not None'
+          check chat /v1/chat/completions '{"messages":[{"role":"user","content":"Say OK."}],"max_tokens":16}' 'd["choices"][0]["finish_reason"] in ("stop","length")'
+          check chat-length /v1/chat/completions '{"messages":[{"role":"user","content":"Count to 50."}],"max_tokens":4}' 'd["choices"][0]["finish_reason"]=="length"'
+          check completions /v1/completions '{"prompt":"1, 2, 3,","max_tokens":4}' 'd["choices"][0]["finish_reason"]=="length"'
+          check responses /v1/responses '{"input":"Say OK.","max_output_tokens":32}' 'd["status"] in ("completed","incomplete") and d["output"]'
+          check anthropic /v1/messages '{"messages":[{"role":"user","content":"Say OK."}],"max_tokens":16}' 'd["type"]=="message" and d["stop_reason"]'
+          check ollama /api/chat '{"messages":[{"role":"user","content":"Say OK."}],"stream":false,"options":{"num_predict":16}}' 'd["done"] is True'
+          for p in /v1/chat/completions /v1/responses /v1/messages; do
+            body='{"messages":[{"role":"user","content":"Say OK."}],"input":"Say OK.","max_tokens":16,"max_output_tokens":16,"stream":true}'
+            n=$(curl -s -m 120 -N -H 'content-type: application/json' -d "$body" "http://127.0.0.1:5001$p" | grep -c '^data:')
+            if [ "$n" -gt 1 ]; then echo "PASS stream $p ($n data lines)"; else echo "FAIL stream $p ($n data lines)"; fail=1; fi
+            echo "| stream $p | | $n data lines |" >> "$GITHUB_STEP_SUMMARY"
+          done
+          pkill -f "koboldcpp.py --model" || true
+          grep -a -i -E 'traceback|exception' /tmp/srv.log | head -20 || true
+          exit $fail
