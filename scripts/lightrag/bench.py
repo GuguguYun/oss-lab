@@ -131,8 +131,11 @@ def _install_store_timers():
             try:
                 return fn(*a, **kw)
             finally:
-                TIMERS[key] += time.perf_counter() - t
+                dt = time.perf_counter() - t
+                TIMERS[key] += dt
                 TIMERS[key + "_n"] += 1
+                if key == "write_json_s" and len(a) > 1:
+                    TIMERS["write_json:" + os.path.basename(str(a[1]))] += dt
         setattr(owner, name, staticmethod(timed) if static else timed)
 
     for mod in ("lightrag.kg.json_kv_impl", "lightrag.kg.json_doc_status_impl"):
