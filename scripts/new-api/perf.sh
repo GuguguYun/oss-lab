@@ -44,8 +44,15 @@ setup_na() {
   [ -n "$tid" ] || { echo "token list failed: $tl $(cat "$OUT/token.json") $(cat "$OUT/channel.json")" | head -c 1200; return 1; }
   KEY=$(curl -sS -X POST "http://127.0.0.1:3000/api/token/$tid/key" "${A[@]}" | jq -r '.data.key // empty')
   case $KEY in sk-*) ;; *) KEY="sk-$KEY" ;; esac
-  local probe; probe=$(curl -sS http://127.0.0.1:3000/v1/chat/completions -H "$J" -H "Authorization: Bearer $KEY" -d "$SMALL")
+  # channel abilities are synced by a background system task: wait until the relay finds the channel
+  local probe t0=$SECONDS
+  for _ in $(seq 1 120); do
+    probe=$(curl -sS http://127.0.0.1:3000/v1/chat/completions -H "$J" -H "Authorization: Bearer $KEY" -d "$SMALL")
+    jq -e '.choices[0].message.content' <<< "$probe" > /dev/null 2>&1 && break
+    sleep 0.5
+  done
   jq -e '.choices[0].message.content' <<< "$probe" > /dev/null || { echo "probe failed: $probe $(cat "$OUT/channel.json")" | head -c 1200; return 1; }
+  echo "setup ok, relay ready after $((SECONDS - t0)) s"
 }
 
 SMALL='{"model":"gpt-4o-mini","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}'

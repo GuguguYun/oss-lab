@@ -1,0 +1,8 @@
+models:
+  - type: main
+    engine: openai
+    model: gpt-4o-mini
+    parameters:
+      base_url: http://127.0.0.1:9100/v1
+      api_key: sk-fake
+      max_tokens: 16
