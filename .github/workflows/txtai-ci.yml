@@ -1,0 +1,97 @@
+name: txtai ci
+
+# Copy of the relevant parts of upstream txtai build.yml (unit tests with coverage, pre-commit hooks) for a repo@ref,
+# limited to the scoring, embeddings, graph and database tests and their extras. The same tests also run on the
+# upstream base ref, and the head's test files are run against the base source to show which new tests fail there.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/txtai
+      ref:
+        default: perf/keyword-single-doc
+      base:
+        default: master
+      tests:
+        default: "testscoring testembeddings testgraph testdatabase"
+      files:
+        default: "src/python/txtai/scoring/tfidf.py test/python/testscoring/testkeyword.py"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [head, base]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ matrix.side == 'head' && inputs.repo || 'neuml/txtai' }}
+          ref: ${{ matrix.side == 'head' && inputs.ref || inputs.base }}
+          path: txtai
+      - uses: actions/checkout@v5
+        if: matrix.side == 'base'
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: headsrc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install
+        run: |
+          echo "- ${{ matrix.side }}: $(git -C txtai log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          sudo apt-get update -q && sudo apt-get install -y -q libportaudio2 libsndfile1 wget >/dev/null
+          pip install -q -U wheel
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q "./txtai[dev,ann,database,graph,scoring]" sentence-transformers model2vec onnxruntime staticvectors scikit-learn scipy
+          cd txtai && make data >/dev/null
+      - name: Tests with coverage
+        env:
+          HF_HUB_ETAG_TIMEOUT: 100
+          HF_HUB_DOWNLOAD_TIMEOUT: 100
+        run: |
+          cd txtai
+          export PYTHONPATH=./src/python:./test/python PYTHONWARNINGS=ignore TOKENIZERS_PARALLELISM=false
+          status=0
+          for t in ${{ inputs.tests }}; do
+            coverage run -p -m unittest discover -v -k $t -s ./test/python > /tmp/test-$t.log 2>&1 || status=1
+            echo "- $t: $(grep -E '^(Ran|OK|FAILED)' /tmp/test-$t.log | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E '^(FAIL|ERROR):' /tmp/test-$t.log | sort | sed 's/^/  - /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+          done
+          coverage combine -q
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          coverage report -m --include='*/txtai/scoring/tfidf.py,*/txtai/scoring/terms.py' | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "status=$status" >> "$GITHUB_STEP_SUMMARY"
+      - name: Head tests against base source
+        if: matrix.side == 'base'
+        run: |
+          cd txtai
+          export PYTHONPATH=./src/python:./test/python PYTHONWARNINGS=ignore TOKENIZERS_PARALLELISM=false
+          cp ../headsrc/test/python/testscoring/testkeyword.py test/python/testscoring/testkeyword.py
+          python -m unittest -v testscoring.testkeyword > /tmp/head-tests-on-base.log 2>&1 || true
+          echo "- head testkeyword.py on base source: $(grep -E '^(Ran|OK|FAILED)' /tmp/head-tests-on-base.log | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -E '^(FAIL|ERROR):' /tmp/head-tests-on-base.log | sed 's/^/  - /' | tee -a "$GITHUB_STEP_SUMMARY" || true
+      - name: pre-commit hooks on changed files
+        if: matrix.side == 'head'
+        run: |
+          cd txtai
+          pre-commit run --files ${{ inputs.files }} 2>&1 | tee /tmp/pre-commit.log
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; tail -20 /tmp/pre-commit.log >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          git diff --exit-code
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: txtai-ci-${{ matrix.side }}
+          path: /tmp/*.log
