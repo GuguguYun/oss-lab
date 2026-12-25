@@ -150,11 +150,11 @@ def sql(sides, user, cmds):
             hists[(s, c)] = json.load(open(d))
         md.append(f"| `llm {c}` | " + " | ".join(cells) + " |")
     for (s, c), h in hists.items():
-        if c == cmds[0]:
+        if sum(n for _, n in h) >= 1000:
             md.append(f"\n### most frequent statements, `llm {c}` ({s})\n")
             md.append("| count | statement |")
             md.append("|---|---|")
-            for k, n in h[:10]:
+            for k, n in h[:8]:
                 md.append(f"| {n} | `{k[:160]}` |")
     return md
 
