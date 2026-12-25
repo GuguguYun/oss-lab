@@ -57,11 +57,34 @@ local function wrap(tbl, name, key)
     return unpack(r)
   end
 end
+-- count treesitter fold evaluations (the result window uses foldexpr=v:lua.vim.treesitter.foldexpr())
+do
+  local orig = vim.treesitter.foldexpr
+  vim.treesitter.foldexpr = function(...)
+    local t = uv.hrtime()
+    local r = orig(...)
+    local st = stats.foldexpr or { n = 0, total = 0, max = 0 }
+    st.n = st.n + 1
+    st.total = st.total + (uv.hrtime() - t) / 1e6
+    stats.foldexpr = st
+    return r
+  end
+end
+if os.getenv("PERF_NOFOLD") == "1" then
+  vim.api.nvim_create_autocmd("FileType", {
+    pattern = "Avante",
+    callback = function() vim.schedule(function() vim.wo.foldmethod = "manual" end) end,
+  })
+end
 local Sidebar = require("avante.sidebar")
 wrap(Sidebar, "update_content", "update_content")
 wrap(Sidebar, "get_history_lines", "get_history_lines")
 wrap(require("avante.utils"), "update_buffer_lines", "update_buffer_lines")
 wrap(require("avante.history.storage"), "write", "history_write")
+wrap(Sidebar, "add_history_messages", "add_history_messages")
+wrap(Sidebar, "render_state", "render_state")
+wrap(Sidebar, "render_tool_use_control_buttons", "render_tool_use_control_buttons")
+wrap(require("avante.history"), "get_history_messages", "get_history_messages")
 
 -- loop-lateness probe
 local lates = {}

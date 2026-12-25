@@ -58,7 +58,7 @@ for r in $(seq 1 "$ROUNDS"); do
   "$BIN/loadgen" -url http://127.0.0.1:9100/v1/chat/completions -body "$DIRECT_NS" -c 1 -n 300 -warmup 20 -label "r$r/direct|ns_c1" >> "$RES"
   "$BIN/loadgen" -url http://127.0.0.1:9100/v1/chat/completions -body "$DIRECT_ST" -stream -c 1 -n 300 -warmup 20 -label "r$r/direct|st_c1" >> "$RES"
   st=$OUT/storage-r$r; rm -rf "$st"; mkdir -p "$st"; write_env "$st"
-  (cd "$S" && node prisma/migrate.js > "$OUT/migrate-r$r.log" 2>&1) || { cat "$OUT/migrate-r$r.log"; exit 1; }
+  (cd "$S" && node prisma/migrate.js "$st/anythingllm.db" > "$OUT/migrate-r$r.log" 2>&1) || { cat "$OUT/migrate-r$r.log"; exit 1; }
   start_server "$OUT/server-r$r.log"
   echo "{\"label\":\"r$r/server|startup\",\"startup_ms\":$STARTUP_MS,\"rss_kb\":$(ps -o rss= -p $SPID | tr -d ' ')}" >> "$RES"
   setup || { tail -60 "$OUT/server-r$r.log"; exit 1; }
