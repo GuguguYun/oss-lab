@@ -60,11 +60,11 @@ scen() {
     virsh dumpxml --inactive "$2" 2>/dev/null | norm >"$out/$1.cfg.xml"
   }
   cleanup() {
-    for d in vmA vmA-clone vmB vmC vmD; do
+    for d in vmA vmA-clone vmB vmC vmD vmE vmF; do
       virsh destroy $d >/dev/null 2>&1
       virsh undefine --nvram --remove-all-storage $d >/dev/null 2>&1 || virsh undefine --nvram $d >/dev/null 2>&1 || virsh undefine $d >/dev/null 2>&1
     done
-    rm -f $D/vmA*.qcow2 $D/extra*.qcow2 $D/vmB*.qcow2 $D/vmC*.qcow2 $D/vmD*.qcow2
+    rm -f $D/vmA*.qcow2 $D/extra*.qcow2 $D/vmB*.qcow2 $D/vmC*.qcow2 $D/vmD*.qcow2 $D/vmP*.qcow2; virsh pool-refresh default >/dev/null 2>&1
   }
   cleanup
   cp /tmp/img/cirros.img $D/vmA.qcow2
@@ -130,7 +130,58 @@ scen() {
   cp /tmp/img/cirros.img $D/vmD.qcow2
   step install-cloudinit $VI --name vmD --memory 256 --import --disk path=$D/vmD.qcow2,bus=virtio --osinfo cirros0.5.2 --cloud-init root-password-generate=on,disable=on --graphics none --noautoconsole --wait 2
   sleep 2; dump 14-cloudinit vmD
-  for f in "$out"/*.stdout; do case "$f" in *print*) norm -i "$f";; esac; done
+  # secure boot toggles (new --boot secure-boot= in main; base will reject the option)
+  step sb-install $VI --name vmE --memory 512 --disk none --boot uefi --osinfo linux2022 --graphics vnc --noautoconsole --wait 0 --tpm none
+  sleep 2; step sb-destroy virsh destroy vmE
+  dump 15-sb-before vmE
+  step sb-off $VX vmE --edit --boot secure-boot=off
+  dump 16-sb-off vmE
+  step sb-off-start virsh start vmE --reset-nvram
+  sleep 2; dump 17-sb-off-running vmE; virsh destroy vmE >/dev/null 2>&1
+  step sb-on $VX vmE --edit --boot secure-boot=on
+  dump 18-sb-on vmE
+  step sb-on-start virsh start vmE --reset-nvram
+  sleep 2; virsh destroy vmE >/dev/null 2>&1
+  # old style explicit loader (what virt-install/virt-manager wrote before firmware autoselection)
+  local code=/usr/share/OVMF/OVMF_CODE_4M.secboot.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd
+  [ -f $code ] || { code=/usr/share/OVMF/OVMF_CODE.secboot.fd; vars=/usr/share/OVMF/OVMF_VARS.ms.fd; }
+  step sbl-install $VI --name vmF --memory 512 --disk none --machine q35 --features smm.state=on --boot loader=$code,loader.readonly=yes,loader.type=pflash,loader.secure=yes,nvram.template=$vars --osinfo linux2022 --graphics vnc --noautoconsole --wait 0 --tpm none
+  sleep 2; step sbl-destroy virsh destroy vmF
+  dump 19-sbl-before vmF
+  step sbl-off $VX vmF --edit --boot secure-boot=off
+  dump 20-sbl-off vmF
+  step sbl-off-start virsh start vmF --reset-nvram
+  sleep 2; dump 21-sbl-off-running vmF; virsh destroy vmF >/dev/null 2>&1
+  # typical virt-install command lines, XML only (both install phases)
+  local P="--name vmP --memory 2048 --vcpus 2"
+  local i=0
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    i=$((i+1))
+    for ph in 1 2; do
+      eval "step px$(printf %02d $i)p$ph \$VI \$P $line --print-xml $ph"
+    done
+  done <<'CMDS'
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo fedora39
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo win11
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo win10
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo win2k22
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo ubuntu22.04 --boot uefi
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo debian12 --machine pc
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo rhel9.0 --graphics spice --video qxl --sound default
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo rhel9.0 --graphics spice,gl.enable=yes,listen=none --video virtio,accel3d=yes
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo linux2022 --network none --graphics none --console pty,target.type=virtio
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo linux2022 --filesystem /tmp,mnt,driver.type=virtiofs --memorybacking source.type=memfd,access.mode=shared
+--disk size=10 --pxe --osinfo linux2022 --network network=default
+--disk size=10 --pxe --osinfo linux2022 --network network=default,boot.order=1 --disk size=5,boot.order=2
+--disk /var/lib/libvirt/images/vmB.qcow2 --import --osinfo cirros0.5.2 --cloud-init root-password-generate=on
+--disk /var/lib/libvirt/images/vmB.qcow2 --import --osinfo cirros0.5.2 --boot hd,network
+--disk /var/lib/libvirt/images/vmB.qcow2 --import --osinfo linux2022 --boot uefi --tpm default --rng /dev/urandom
+--disk size=10 --cdrom /tmp/img/fake.iso --disk /tmp/img/fake.iso,device=cdrom --osinfo linux2022
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo freebsd14.0
+--disk size=10 --cdrom /tmp/img/fake.iso --osinfo linux2022 --transient
+CMDS
+  for f in "$out"/*.stdout; do case "$f" in *print*|*px*) norm -i "$f";; esac; done
   cleanup
 }
 

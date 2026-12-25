@@ -1,0 +1,72 @@
+name: virt-manager CI copy
+
+# Copy of upstream virt-manager .github/workflows/ci.yml (fedora:latest RPM
+# build + pytest), pre-commit.yml (black, ruff, check-yaml) and
+# codespell.yml, checking out any repo@ref.  Optional extra: the same pytest
+# run with VIRTINST_XML_BACKEND=etree.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: virt-manager/virt-manager
+      ref:
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [default, etree]
+    name: test fedora:latest (${{ matrix.backend }})
+    steps:
+      - name: Install base RPM packages
+        run: |
+          dnf install -y git-core rpm-build dnf-plugins-core glibc-langpack-en \
+            python3-pytest python3-pytest-cov acl
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Install RPM build deps
+        run: dnf install -y gettext gobject-introspection python3-devel python3-docutils meson
+      - name: Build RPM and test install
+        run: |
+          git config --global --add safe.directory $PWD
+          git log -1 --format='checked out %H %s'
+          meson setup build -Dupdate-icon-cache=false -Dcompile-schemas=false -Dtests=disabled
+          meson dist -C build
+          rpmbuild -tb build/meson-dist/virt-manager*.tar.xz
+          dnf install -y ~/rpmbuild/RPMS/noarch/virt-install*.rpm ~/rpmbuild/RPMS/noarch/virt-manager-common*.rpm
+      - name: Run test suite and generate coverage report
+        run: |
+          if [ "${{ matrix.backend }}" = etree ]; then export VIRTINST_XML_BACKEND=etree; fi
+          pytest --cov --cov-report=xml
+          coverage report -m | tail -40
+
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - uses: actions/setup-python@v5
+      - uses: pre-commit/action@v3.0.1
+
+  codespell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: codespell-project/actions-codespell@v2
