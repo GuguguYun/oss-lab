@@ -10,6 +10,10 @@ on:
         default: NVIDIA-NeMo/Guardrails
       ref:
         default: develop
+      head_repo:
+        default: GuguguYun/Guardrails
+      head:
+        default: ""
       rounds:
         default: "3"
       runner:
@@ -35,6 +39,12 @@ jobs:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           path: src
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
       - uses: actions/setup-go@v6
         with:
           go-version: stable
@@ -46,16 +56,17 @@ jobs:
         run: |
           mkdir -p bin
           (cd lab/scripts/scan11-gw && go build -o ../../../bin/fakellm ./fakellm)
-          echo "- nemoguardrails: $(git -C src log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
-          python -m venv venv && . venv/bin/activate
-          pip install -q "./src[server]" openai
-          pip list 2>/dev/null | grep -i -E "^(nemoguardrails|openai|langchain-core) " | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- base: $(git -C src log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -m venv venv-base && venv-base/bin/pip install -q "./src[server]" openai
+          venv-base/bin/pip list 2>/dev/null | grep -i -E "^(nemoguardrails|openai|jinja2) " | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -d head ]; then
+            echo "- head: $(git -C head log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            python -m venv venv-head && venv-head/bin/pip install -q "./head[server]" openai
+          fi
       - name: Measure
         env:
           ROUNDS: ${{ inputs.rounds }}
-        run: |
-          . venv/bin/activate
-          bash lab/scripts/nemo-guardrails/perf.sh bin out
+        run: bash lab/scripts/nemo-guardrails/perf.sh bin out venv
       - uses: actions/upload-artifact@v4
         if: always()
         with:

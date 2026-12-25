@@ -36,10 +36,28 @@ var (
 	load   = flag.Duration("load", 0, "after listening, answer 503 'Loading model' for this long (like llama-server)")
 
 	started time.Time
+	rules   ruleFlags
 
 	mu     sync.Mutex
 	counts = map[string]int{}
 )
+
+// -rule 'substring=>reply': when the raw request body contains substring, the whole reply is that text
+// (e.g. answer "No" to a guardrail's "Should ... be blocked (Yes or No)?" prompt).
+type ruleFlags []string
+
+func (r *ruleFlags) String() string     { return strings.Join(*r, ";") }
+func (r *ruleFlags) Set(v string) error { *r = append(*r, v); return nil }
+
+func ruleReply(body []byte) (string, bool) {
+	for _, r := range rules {
+		k, v, ok := strings.Cut(r, "=>")
+		if ok && strings.Contains(string(body), k) {
+			return v, true
+		}
+	}
+	return "", false
+}
 
 type req struct {
 	Model         string          `json:"model"`
@@ -50,6 +68,8 @@ type req struct {
 	Input         json.RawMessage `json:"input"`
 	Messages      json.RawMessage `json:"messages"`
 	Prompt        json.RawMessage `json:"prompt"`
+	fixed         string
+	hasFixed      bool
 }
 
 func count(p string) {
@@ -104,6 +124,7 @@ func decode(w http.ResponseWriter, r *http.Request) (req, bool) {
 	if q.Model == "" {
 		q.Model = "fake-model"
 	}
+	q.fixed, q.hasFixed = ruleReply(body)
 	return q, true
 }
 
@@ -124,6 +145,9 @@ func chat(w http.ResponseWriter, r *http.Request, completions bool) {
 	if !q.Stream {
 		time.Sleep(*ttft + time.Duration(n)*(*itl))
 		text := strings.Repeat(*word, n)
+		if q.hasFixed {
+			text = q.fixed
+		}
 		var choice map[string]any
 		if completions {
 			choice = map[string]any{"index": 0, "text": text, "finish_reason": "stop", "logprobs": nil}
@@ -145,15 +169,19 @@ func chat(w http.ResponseWriter, r *http.Request, completions bool) {
 		obj = "text_completion"
 	}
 	includeUsage := strings.Contains(string(q.StreamOptions), "true")
+	piece := *word
+	if q.hasFixed {
+		n, piece = 1, q.fixed
+	}
 	for i := 0; i < n; i++ {
 		if i > 0 && *itl > 0 {
 			time.Sleep(*itl)
 		}
 		var choice map[string]any
 		if completions {
-			choice = map[string]any{"index": 0, "text": *word, "finish_reason": nil}
+			choice = map[string]any{"index": 0, "text": piece, "finish_reason": nil}
 		} else {
-			delta := map[string]any{"content": *word}
+			delta := map[string]any{"content": piece}
 			if i == 0 {
 				delta["role"] = "assistant"
 			}
@@ -238,6 +266,7 @@ func embeddings(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	flag.Var(&rules, "rule", "substring=>reply (repeatable)")
 	flag.Parse()
 	if p := os.Getenv("PORT"); p != "" {
 		*addr = ":" + p

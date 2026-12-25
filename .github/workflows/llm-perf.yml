@@ -26,6 +26,9 @@ on:
         default: "200"
       singles:
         default: "3000"
+      tests:
+        description: "run the project's pytest suite on head"
+        default: "true"
       runner:
         default: ubuntu-24.04
 
@@ -77,6 +80,13 @@ jobs:
           echo "SIDES=${sides[*]}" >> "$GITHUB_ENV"
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
           python --version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Head test suite
+        if: inputs.head != '' && inputs.tests == 'true'
+        continue-on-error: true
+        run: |
+          python -m venv /tmp/v-test && /tmp/v-test/bin/pip install -q -U pip
+          cd head && /tmp/v-test/bin/pip install -q -e . --group dev
+          /tmp/v-test/bin/python -m pytest -q -x 2>&1 | tail -15 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
           python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 --log /tmp/fake.log > /tmp/fake.out 2>&1 &

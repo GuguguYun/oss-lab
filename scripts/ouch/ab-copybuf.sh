@@ -69,10 +69,10 @@ for f in tree.tar.zst tree.tar tree.zip fs.7z; do
   for side in base head; do
     bin=BASE_BIN; [ $side = head ] && bin=HEAD_BIN
     rm -rf x-$side; mkdir x-$side; "${!bin}" decompress -y -q $f -d x-$side
-    (cd x-$side && find . -mindepth 1 -printf '%P %y %m %s %T@\n' | sort) > meta-$side.txt
+    (cd x-$side && find . -mindepth 1 -printf '%P %y %m %s %T@\n' | awk '$2=="l" {$NF="-"} {print}' | sort) > meta-$side.txt  # symlink mtimes are the extraction time on both sides
   done
   diff -r x-base x-head >/dev/null && r1="same bytes" || r1="DIFFERENT bytes"
-  cmp -s meta-base.txt meta-head.txt && r2="same names, modes, sizes, mtimes" || r2="DIFFERENT metadata ($(diff meta-base.txt meta-head.txt | head -3 | tr '\n' ' '))"
+  cmp -s meta-base.txt meta-head.txt && r2="same names, types, modes, sizes, mtimes (symlink mtimes left out)" || r2="DIFFERENT metadata ($(diff meta-base.txt meta-head.txt | head -3 | tr '\n' ' '))"
   echo "extract $f: $(wc -l < meta-head.txt) entries, $r1, $r2"
   if [ $f = tree.tar.zst ]; then
     diff -r linux x-head/linux >/dev/null && echo "  head output equals the source tree" || echo "  head output DIFFERS from the source tree"

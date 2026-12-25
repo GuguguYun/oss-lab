@@ -10,33 +10,36 @@ for l in open(os.path.join(out, "res.ndjson")):
             rows.append(json.loads(l))
         except Exception:
             print("bad line:", l[:200])
-imp = [r["import_s"] for r in rows if "import_s" in r and "mode" not in r]
-init = defaultdict(list); gen = defaultdict(list)
+imp = defaultdict(list); init = defaultdict(list); gen = defaultdict(list)
 for r in rows:
-    if r.get("mode") == "init":
-        init[r["cfg"]].append(r)
-    elif r.get("mode") in ("gen", "direct"):
-        gen[(r.get("cfg", "direct"), r["c"])].append(r)
-    elif "calls_cfg" in r:
-        print(f"- upstream calls for 30 requests with {r['calls_cfg']}: {r['stats']}")
-if imp:
-    print(f"\n- `from nemoguardrails import LLMRails, RailsConfig`: median {st.median(imp)*1000:.0f} ms over {len(imp)} cold runs")
-print("\n| config | import s | RailsConfig.from_path s | LLMRails() s |")
-print("|---|---|---|---|")
-for k, v in init.items():
-    print(f"| {k} | {st.median([x['import_s'] for x in v]):.3f} | {st.median([x['config_s'] for x in v]):.3f} | {st.median([x['llmrails_s'] for x in v]):.3f} |")
-print("\n## per request (fakellm answers at once; ms, median over rounds [min-max])\n")
-print("| config | concurrency | lat p50 | lat p99 | req/s |")
+    if "calls" in r:
+        print(f"- upstream calls for 30 requests, {r['calls']}: {r['stats']} — last reply: {r['reply'][:90]}")
+    elif "import_s" in r and "mode" not in r:
+        imp[r["side"]].append(r["import_s"])
+    elif r.get("mode") == "init":
+        init[(r["side"], r["engine"], r["cfg"])].append(r)
+    elif r.get("mode") == "direct":
+        gen[("direct", "-", "-", r["c"])].append(r)
+    elif r.get("mode") == "gen":
+        gen[(r["side"], r["engine"], r["cfg"], r["c"])].append(r)
+print()
+for s, v in imp.items():
+    print(f"- {s}: `from nemoguardrails import LLMRails, RailsConfig` median {st.median(v)*1000:.0f} ms over {len(v)} cold runs")
+print("\n| side | engine | config | RailsConfig.from_path s | engine init s |")
 print("|---|---|---|---|---|")
-for k in sorted(gen, key=lambda k: (k[1], k[0])):
+for k, v in sorted(init.items()):
+    print(f"| {k[0]} | {k[1]} | {k[2]} | {st.median([x['config_s'] for x in v]):.3f} | {st.median([x['llmrails_s'] for x in v]):.3f} |")
+print("\n## per request (fakellm answers at once; ms, median over rounds [min-max])\n")
+print("| engine | config | concurrency | side | lat p50 | lat p99 | req/s |")
+print("|---|---|---|---|---|---|---|")
+for k in sorted(gen, key=lambda k: (k[3], k[1], k[2], k[0])):
     v = gen[k]
     def m(key, f="{:.2f}"):
         xs = [x[key] for x in v]
         return f"{f.format(st.median(xs))} [{f.format(min(xs))}-{f.format(max(xs))}]"
-    print(f"| {k[0]} | {k[1]} | {m('lat_p50')} | {m('lat_p99')} | {m('rps', '{:.0f}')} |")
-for name in ("profile-plain.txt", "profile-selfcheck-io.txt", "importtime-top.txt"):
-    p = os.path.join(out, name)
-    if os.path.exists(p):
+    print(f"| {k[1]} | {k[2]} | {k[3]} | {k[0]} | {m('lat_p50')} | {m('lat_p99')} | {m('rps', '{:.0f}')} |")
+for name in sorted(os.listdir(out)):
+    if name.startswith("profile-") or name == "importtime-top.txt":
         print(f"\n<details><summary>{name}</summary>\n\n```")
-        print(open(p).read()[:12000])
+        print(open(os.path.join(out, name)).read()[:9000])
         print("```\n</details>")
