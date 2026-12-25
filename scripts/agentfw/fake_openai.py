@@ -124,6 +124,9 @@ def reply(body):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # headers and body go out in separate writes; without TCP_NODELAY the
+    # body can sit behind Nagle + the client's delayed ACK (~20-40 ms)
+    disable_nagle_algorithm = True
 
     def log_message(self, *a):
         pass
