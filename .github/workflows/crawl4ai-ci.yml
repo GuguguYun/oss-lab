@@ -161,8 +161,9 @@ jobs:
           pyflakes ${{ inputs.new_tests }}
 
   dispatcher-browser:
-    name: tests/async/test_dispatchers.py (browser), head vs base
+    name: browser tests (dispatchers, regression -m "not network"), head vs base
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
         with:
@@ -186,15 +187,40 @@ jobs:
             /tmp/v-$s/bin/pip install -q -e ./$s pytest pytest-asyncio
           done
           /tmp/v-head/bin/python -m playwright install --with-deps chromium
-      - name: Run
+      - name: Dispatcher tests
         run: |
           for s in head base; do
             (cd $s && timeout 1200 /tmp/v-$s/bin/python -m pytest tests/async/test_dispatchers.py -v -p no:cacheprovider > /tmp/disp-$s.txt 2>&1 || true)
-            tail -1 /tmp/disp-$s.txt | sed "s/^/$s: /" | tee -a "$GITHUB_STEP_SUMMARY"
+            tail -1 /tmp/disp-$s.txt | sed "s/^/$s tests\/async\/test_dispatchers.py: /" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -E "PASSED|FAILED|ERROR" /tmp/disp-$s.txt | sed "s/^/    $s /" >> "$GITHUB_STEP_SUMMARY" || true
           done
+      - name: Regression suite (what .claude/commands/c4ai-check.md runs)
+        run: |
+          for s in head base; do
+            (cd $s && timeout 2400 /tmp/v-$s/bin/python -m pytest tests/regression -m "not network" -q -p no:cacheprovider --junitxml=/tmp/reg-$s.xml > /tmp/reg-$s.txt 2>&1 || true)
+            tail -1 /tmp/reg-$s.txt | sed "s/^/$s tests\/regression: /" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          def outcomes(p):
+              out = {}
+              for tc in ET.parse(p).iter("testcase"):
+                  st = "passed"
+                  for c in tc:
+                      if c.tag in ("failure", "error", "skipped"):
+                          st = c.tag
+                  out[f"{tc.get('classname')}::{tc.get('name')}"] = st
+              return out
+          h, b = outcomes("/tmp/reg-head.xml"), outcomes("/tmp/reg-base.xml")
+          diff = sorted(k for k in set(h) | set(b) if h.get(k) != b.get(k))
+          print(f"\nOutcome differences head vs base in tests/regression: {len(diff)}")
+          for k in diff[:50]:
+              print(f"- {k}: base={b.get(k)} head={h.get(k)}")
+          PY
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: dispatcher-browser
-          path: /tmp/disp-*.txt
+          name: browser-tests
+          path: |
+            /tmp/disp-*.txt
+            /tmp/reg-*.txt
