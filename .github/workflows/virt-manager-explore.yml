@@ -1,0 +1,136 @@
+name: virt-manager explore
+
+# 1) upstream pytest suite (fedora:latest, same setup as upstream ci.yml) run
+#    twice: default libxml2 XML backend and VIRTINST_XML_BACKEND=etree
+#    (the ElementTree backend added after 5.1.0, used when python libxml2
+#    bindings are missing).
+# 2) real KVM: scripts/virt/vm-probe.sh runs the same virt-install / virt-xml /
+#    virt-clone operations against qemu:///system for <base> (libxml2),
+#    <ref> (libxml2) and <ref> (etree) on one runner and diffs the results.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: virt-manager/virt-manager
+      ref:
+        default: main
+      base:
+        default: v5.1.0
+      jobs:
+        description: which jobs (suite kvm)
+        default: 'suite kvm'
+      runners:
+        default: '["ubuntu-24.04","ubuntu-22.04"]'
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    if: contains(inputs.jobs, 'suite')
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [libxml2, etree]
+    name: suite ${{ matrix.backend }}
+    steps:
+      - name: Install base RPM packages
+        run: |
+          dnf install -y git-core rpm-build dnf-plugins-core glibc-langpack-en \
+            python3-pytest python3-pytest-cov acl gettext gobject-introspection \
+            python3-devel python3-docutils meson
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+      - name: Build RPM and install deps
+        working-directory: src
+        run: |
+          git config --global --add safe.directory $PWD
+          git log -1 --format='checked out %H %s'
+          meson setup build -Dupdate-icon-cache=false -Dcompile-schemas=false -Dtests=disabled
+          meson dist -C build
+          rpmbuild -tb build/meson-dist/virt-manager*.tar.xz
+          dnf install -y ~/rpmbuild/RPMS/noarch/virt-install*.rpm ~/rpmbuild/RPMS/noarch/virt-manager-common*.rpm
+          rpm -q python3-libxml2 libvirt-libs osinfo-db python3 || true
+      - name: pytest
+        working-directory: src
+        env:
+          VIRTINST_XML_BACKEND: ${{ matrix.backend }}
+        run: |
+          set +e
+          pytest -p no:cacheprovider -q -rfE --junitxml=../junit.xml 2>&1 | tail -150 > ../pytest-tail.txt
+          echo "rc=${PIPESTATUS[0]}" >> ../pytest-tail.txt
+          {
+            echo "### suite / ${{ matrix.backend }}"
+            echo '```'
+            git log -1 --format='%H %s'
+            grep -E '^(FAILED|ERROR)|passed|failed|rc=' ../pytest-tail.txt | head -120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-${{ matrix.backend }}
+          path: |
+            junit.xml
+            pytest-tail.txt
+
+  kvm:
+    if: contains(inputs.jobs, 'kvm')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: kvm ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: ref
+      - name: Dependencies
+        run: |
+          scripts/virt/vm-probe.sh deps 2>&1 | tee deps.txt
+          for d in base ref; do git -C $d log -1 --format="$d %H %s"; done | tee -a deps.txt
+      - name: Scenario
+        run: |
+          set +e
+          sudo scripts/virt/vm-probe.sh scen $PWD/base $PWD/out/base-libxml2 libxml2
+          sudo scripts/virt/vm-probe.sh scen $PWD/ref $PWD/out/ref-libxml2 libxml2
+          sudo scripts/virt/vm-probe.sh scen $PWD/ref $PWD/out/ref-etree etree
+          sudo chown -R $(id -u) out
+          diff -ru out/base-libxml2 out/ref-libxml2 > out/diff-base-ref.txt
+          diff -ru out/ref-libxml2 out/ref-etree > out/diff-libxml2-etree.txt
+          {
+            echo "### kvm / ${{ matrix.runner }}"
+            echo '```'
+            cat deps.txt | tail -12
+            echo "kernel: $(uname -r)"
+            for v in base-libxml2 ref-libxml2 ref-etree; do echo "== $v"; cat out/$v/rc.txt; done
+            echo "== diff base vs ref (lines): $(wc -l < out/diff-base-ref.txt)"
+            echo "== diff libxml2 vs etree (lines): $(wc -l < out/diff-libxml2-etree.txt)"
+            head -300 out/diff-libxml2-etree.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kvm-${{ matrix.runner }}
+          path: |
+            out/
+            deps.txt
