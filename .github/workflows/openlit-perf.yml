@@ -10,6 +10,12 @@ on:
         default: openlit/openlit
       ref:
         default: main
+      head_repo:
+        default: GuguguYun/openlit
+      head:
+        default: ""
+      skip_calls:
+        default: ""
       rounds:
         default: "3"
       runner:
@@ -51,11 +57,35 @@ jobs:
           pip install -q ./src/sdk/python openai
           pip list 2>/dev/null | grep -i -E "^(openlit|openai|opentelemetry-sdk) " | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Measure
+        if: inputs.skip_calls == ''
         env:
           ROUNDS: ${{ inputs.rounds }}
         run: |
           . venv/bin/activate
           bash lab/scripts/openlit/perf.sh bin src out
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - name: init A/B (base vs head)
+        if: inputs.head != ''
+        run: |
+          echo "- head: $(git -C head log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          ./bin/fakellm -addr :9100 > /dev/null 2>&1 &
+          # env "minimal": only openai installed next to openlit
+          for side in base head; do
+            d=src; [ $side = head ] && d=head
+            python -m venv ab-min-$side && ab-min-$side/bin/pip install -q ./$d/sdk/python openai
+          done
+          bash lab/scripts/openlit/initab.sh ab-min src/assets/pricing.json out minimal
+          # env "app": a typical agent app (openai, anthropic, langchain, chromadb client, httpx, requests)
+          for side in base head; do
+            d=src; [ $side = head ] && d=head
+            python -m venv ab-app-$side && ab-app-$side/bin/pip install -q ./$d/sdk/python openai anthropic langchain langchain-openai chromadb-client
+          done
+          bash lab/scripts/openlit/initab.sh ab-app src/assets/pricing.json out app
       - uses: actions/upload-artifact@v4
         if: always()
         with:
