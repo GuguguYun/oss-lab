@@ -1,0 +1,100 @@
+name: agentfw-ab
+# Same-runner A/B of an agent framework's tool loop against the offline fake
+# OpenAI server: base and head installed side by side, runs alternate.
+# Optional second job runs the project's own test command on head.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "driver name (scripts/agentfw/env_<name>.sh)"
+        required: true
+      base:
+        description: "owner/repo@ref"
+        required: true
+      head:
+        description: "owner/repo@ref"
+        required: true
+      sub:
+        description: "package sub-directory to install ('' = repo root)"
+        default: ""
+      rounds:
+        default: "100"
+      reps:
+        default: "5"
+      testcmd:
+        description: "test command run in <head>/<testdir> ('' = skip)"
+        default: ""
+      testdir:
+        default: ""
+      runner:
+        default: "ubuntu-24.04"
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    env:
+      ROUNDS: ${{ inputs.rounds }}
+      TOOL_BYTES: "2000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install base and head
+        run: |
+          set -eux
+          pip install -q uv
+          for side in base head; do
+            spec=${{ inputs.base }}; [ $side = head ] && spec=${{ inputs.head }}
+            repo=${spec%@*}; ref=${spec#*@}
+            git clone -q https://github.com/$repo.git /tmp/src-$side
+            git -C /tmp/src-$side checkout -q "$ref"
+            echo "CHECKOUT $side $repo $(git -C /tmp/src-$side rev-parse HEAD)"
+            echo "${side}_commit=$repo@$(git -C /tmp/src-$side rev-parse HEAD)" >> $GITHUB_ENV
+            uv venv -q /tmp/venv-$side --python "$(which python)"
+            uv pip install -q --python /tmp/venv-$side/bin/python "/tmp/src-$side/${{ inputs.sub }}" pyyaml
+          done
+      - name: rounds, alternating base / head
+        run: |
+          S=$GITHUB_WORKSPACE/scripts/agentfw
+          cd /tmp
+          {
+            echo "# ${{ inputs.name }}: ROUNDS=$ROUNDS, tool result $TOOL_BYTES bytes, ${{ inputs.reps }} alternating runs per side"
+            echo "base ${base_commit}"
+            echo "head ${head_commit}"
+            echo "runner ${{ inputs.runner }}, $(nproc) CPUs"
+          } >> $GITHUB_STEP_SUMMARY
+          for rep in $(seq 1 ${{ inputs.reps }}); do
+            for side in base head; do
+              ( export PATH=/tmp/venv-$side/bin:$PATH; . $S/env_${{ inputs.name }}.sh; unset DUMP_DIR
+                bash $S/run_loop.sh ${{ inputs.name }}-$side-$rep 1 -- "${CMD[@]}" ) > /tmp/out-$side-$rep.md 2>&1
+              grep -E 'done in|rep 1' /tmp/out-$side-$rep.md | sed "s/^/[$side $rep] /"
+            done
+          done | tee /tmp/ab.txt
+          for side in base head; do
+            python3 $S/gaps.py ${{ inputs.name }}-$side $(ls /tmp/req-${{ inputs.name }}-$side-*-1.jsonl) >> $GITHUB_STEP_SUMMARY
+          done
+          { echo '```'; cat /tmp/ab.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ab-${{ inputs.name }}
+          path: |
+            /tmp/req-*.jsonl
+            /tmp/gaps-*.json
+            /tmp/ab.txt
+            /tmp/out-*.md
+  tests:
+    if: inputs.testcmd != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: project tests on head
+        run: |
+          set -x
+          spec=${{ inputs.head }}; repo=${spec%@*}; ref=${spec#*@}
+          git clone -q https://github.com/$repo.git src && cd src && git checkout -q "$ref"
+          git fetch -q origin main:main 2>/dev/null || true
+          echo "CHECKOUT head $repo $(git rev-parse HEAD)"
+          cd "./${{ inputs.testdir }}"
+          bash -c "${{ inputs.testcmd }}" 2>&1 | tail -n 60
