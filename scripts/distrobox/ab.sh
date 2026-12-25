@@ -114,6 +114,12 @@ if has export; then
 	probe x_bin_run_rc5 "\"\$HOME/.local/ab-bin-\$L/sh\" -c 'exit 5'"
 	probe x_bin_run_args "\"\$HOME/.local/ab-bin-\$L/sh\" -c 'printf \"[%s]\n\" \"\$@\"' _ 'a b' '' 'c\"d'"
 	probe x_bin_run_stdin "printf 'in1\nin2\n' | \"\$HOME/.local/ab-bin-\$L/sh\" -c 'wc -l'"
+	# the same wrapper and a command substitution right after the box was stopped
+	# (first use after a reboot): the box is started on the way
+	"$DBX" stop --yes "$N" > /dev/null 2>&1
+	probe x_bin_after_stop "\"\$HOME/.local/ab-bin-\$L/sh\" -c 'echo out; exit 3'"
+	"$DBX" stop --yes "$N" > /dev/null 2>&1
+	probe e_subst_after_stop "v=\$(\$DBX enter \"\$N\" -- echo hello); echo \"[\$v]\""
 	probe x_bin_delete "\$DBX enter \"\$N\" -- distrobox-export --bin /bin/sh --export-path \"\$HOME/.local/ab-bin-\$L\" --delete; ls \"\$HOME/.local/ab-bin-\$L\""
 	probe g_entry "\$DBX generate-entry \"\$N\"; cat \"\$HOME/.local/share/applications/\$N.desktop\""
 	probe g_entry_delete "\$DBX generate-entry --delete \"\$N\"; ls \"\$HOME/.local/share/applications/\$N.desktop\""
