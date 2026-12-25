@@ -89,10 +89,36 @@ def tool_calls(body, done):
     return calls
 
 
+def schema_tool_reply(body, turn):
+    """beeai-style fallback: tools offered as a JSON schema in response_format
+    ({"item": anyOf[{name: const, parameters: {...}}]}); answer in content."""
+    rf = body.get("response_format") or {}
+    schema = ((rf.get("json_schema") or {}).get("schema")) or {}
+    options = (((schema.get("properties") or {}).get("item") or {}).get("anyOf")) or []
+    by_name = {}
+    for o in options:
+        name = (((o.get("properties") or {}).get("name") or {}).get("const"))
+        if name:
+            by_name[name] = (o.get("properties") or {}).get("parameters") or {}
+    if not by_name:
+        return None
+    want = os.environ.get("TOOL") if turn < ROUNDS else os.environ.get("FINAL_TOOL", "final_answer")
+    if want not in by_name:
+        want = next(iter(by_name))
+    params = fill(by_name[want], turn)
+    if turn >= ROUNDS:
+        params = {k: (f"All {turn} rounds finished." if isinstance(v, str) else v) for k, v in params.items()}
+    return {"role": "assistant", "content": json.dumps({"item": {"name": want, "parameters": params}})}, "stop"
+
+
 def reply(body):
     messages = body.get("messages") or []
     done = count_results(messages)
     turn = done // PARALLEL
+    if body.get("response_format") and not body.get("tools"):
+        r = schema_tool_reply(body, turn)
+        if r:
+            return r
     if STYLE == "bash":
         if turn < ROUNDS:
             return {"role": "assistant", "content": f"Step {turn}.\n\n```bash\n{BASH_CMD}\n```"}, "stop"
