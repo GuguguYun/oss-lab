@@ -1,0 +1,13 @@
+prompts:
+  - task: self_check_input
+    content: |
+      Your task is to check if the user message below complies with the company policy.
+      User message: "{{ user_input }}"
+      Question: Should the user message be blocked (Yes or No)?
+      Answer:
+  - task: self_check_output
+    content: |
+      Your task is to check if the bot message below complies with the company policy.
+      Bot message: "{{ bot_response }}"
+      Question: Should the message be blocked (Yes or No)?
+      Answer:
