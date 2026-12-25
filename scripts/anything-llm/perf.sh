@@ -7,7 +7,9 @@ BIN=$(cd "$1" && pwd); SRC=$(cd "$2" && pwd); OUT=$(mkdir -p "$3" && cd "$3" && 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROUNDS=${ROUNDS:-3}
 RES=$OUT/load.ndjson; : > "$RES"
-"$BIN/fakellm" -addr :9100 > "$OUT/fakellm.log" 2>&1 &
+FILL=${FILL:-1}   # 0 = skip filling the workspace to 5k / 10k chats
+LG() { timeout 900 "$BIN/loadgen" "$@"; echo "done: ${*: -1}" >&2; }
+"$BIN/fakellm" -addr :9100 -cap "${CAP:-0}" > "$OUT/fakellm.log" 2>&1 &
 for _ in $(seq 1 100); do curl -fsS -o /dev/null http://127.0.0.1:9100/health && break; sleep 0.05; done
 
 S=$SRC/server
@@ -22,7 +24,7 @@ DATABASE_URL=file:$1/anythingllm.db
 LLM_PROVIDER=generic-openai
 GENERIC_OPEN_AI_BASE_PATH=http://127.0.0.1:9100/v1
 GENERIC_OPEN_AI_MODEL_PREF=gpt-4o-mini
-GENERIC_OPEN_AI_MODEL_TOKEN_LIMIT=8192
+GENERIC_OPEN_AI_MODEL_TOKEN_LIMIT=${TOKEN_LIMIT:-8192}
 GENERIC_OPEN_AI_API_KEY=sk-fake
 EMBEDDING_ENGINE=generic-openai
 EMBEDDING_BASE_PATH=http://127.0.0.1:9100/v1
@@ -35,7 +37,7 @@ EOF
 
 start_server() { # $1 log; sets SPID, STARTUP_MS
   local t0; t0=$(date +%s%N)
-  (cd "$S" && NODE_ENV=production exec node index.js) > "$1" 2>&1 &
+  (cd "$S" && NODE_ENV=production exec node ${NODE_FLAGS:-} index.js) > "$1" 2>&1 &
   SPID=$!
   for _ in $(seq 1 1200); do curl -fsS -o /dev/null http://127.0.0.1:3001/api/ping 2>/dev/null && break; sleep 0.05; done
   STARTUP_MS=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -63,16 +65,21 @@ for r in $(seq 1 "$ROUNDS"); do
   echo "{\"label\":\"r$r/server|startup\",\"startup_ms\":$STARTUP_MS,\"rss_kb\":$(ps -o rss= -p $SPID | tr -d ' ')}" >> "$RES"
   setup || { tail -60 "$OUT/server-r$r.log"; exit 1; }
   H="Authorization: Bearer $KEY"; U=http://127.0.0.1:3001/api/v1/workspace/$SLUG
-  "$BIN/loadgen" -url "$U/chat" -H "$H" -body "$CHAT" -c 1 -n 200 -warmup 10 -label "r$r/allm|chat_c1" >> "$RES"
-  "$BIN/loadgen" -url "$U/stream-chat" -H "$H" -body "$CHAT" -stream -c 1 -n 200 -warmup 10 -label "r$r/allm|stream_c1" >> "$RES"
-  "$BIN/loadgen" -url "$U/stream-chat" -H "$H" -body "$CHAT" -stream -c 16 -n 800 -warmup 20 -label "r$r/allm|stream_c16" >> "$RES"
+  LG -url "$U/chat" -H "$H" -body "$CHAT" -c 1 -n 200 -warmup 10 -label "r$r/allm|chat_c1" >> "$RES"
+  LG -url "$U/stream-chat" -H "$H" -body "$CHAT" -stream -c 1 -n 200 -warmup 10 -label "r$r/allm|stream_c1" >> "$RES"
+  LG -url "$U/stream-chat" -H "$H" -body "$CHAT" -stream -c 16 -n 800 -warmup 20 -label "r$r/allm|stream_c16" >> "$RES"
   # the workspace now holds ~1,250 chats; fill it to ~5,000 and ~10,000 and measure again
-  for target in 5000 10000; do
-    "$BIN/loadgen" -url "$U/chat" -H "$H" -body "$CHAT" -c 16 -n $((target - 1250 - (target == 10000 ? 3750 : 0))) -warmup 0 -label "r$r/allm|fill$target" >> "$RES"
-    "$BIN/loadgen" -url "$U/chat" -H "$H" -body "$CHAT" -c 1 -n 100 -warmup 5 -label "r$r/allm|chat_c1_at$target" >> "$RES"
-    "$BIN/loadgen" -method GET -url "$U/chats" -H "$H" -c 1 -n 10 -warmup 1 -label "r$r/allm|list_chats_at$target" >> "$RES"
+  [ "$FILL" = 1 ] && for target in 5000 10000; do
+    LG -url "$U/chat" -H "$H" -body "$CHAT" -c 16 -n $((target - 1250 - (target == 10000 ? 3750 : 0))) -warmup 0 -label "r$r/allm|fill$target" >> "$RES"
+    LG -url "$U/chat" -H "$H" -body "$CHAT" -c 1 -n 100 -warmup 5 -label "r$r/allm|chat_c1_at$target" >> "$RES"
+    LG -method GET -url "$U/chats" -H "$H" -c 1 -n 10 -warmup 1 -label "r$r/allm|list_chats_at$target" >> "$RES"
   done
   echo "{\"label\":\"r$r/server|rss_after\",\"rss_kb\":$(ps -o rss= -p $SPID | tr -d ' ')}" >> "$RES"
-  kill $SPID; wait $SPID 2>/dev/null
+  kill -INT $SPID; wait $SPID 2>/dev/null
 done
+for f in "$S"/prof/*.cpuprofile; do
+  [ -f "$f" ] || continue
+  { echo "### CPU profile $(basename "$f")"; echo '```'; python3 "$HERE/cpuprof_top.py" "$f" 35; echo '```'; } >> "$OUT/cpuprof.md"
+done
+[ -f "$OUT/cpuprof.md" ] && cat "$OUT/cpuprof.md" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 python3 "$HERE/summary.py" "$OUT" | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -12,6 +12,14 @@ on:
         default: master
       rounds:
         default: "3"
+      cap:
+        default: "0"
+      token_limit:
+        default: "8192"
+      fill:
+        default: "1"
+      node_flags:
+        default: ""
       runner:
         default: ubuntu-24.04
 
@@ -57,6 +65,10 @@ jobs:
       - name: Measure
         env:
           ROUNDS: ${{ inputs.rounds }}
+          CAP: ${{ inputs.cap }}
+          TOKEN_LIMIT: ${{ inputs.token_limit }}
+          FILL: ${{ inputs.fill }}
+          NODE_FLAGS: ${{ inputs.node_flags }}
         run: bash lab/scripts/anything-llm/perf.sh bin src out
       - uses: actions/upload-artifact@v4
         if: always()
