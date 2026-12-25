@@ -22,3 +22,16 @@ for label, path in files:
         n = u["n"] or 1
         if r["turn"] in (1, 2, 3, 5) or r["turn"] % 5 == 0 or r is d["turns"][-1]:
             print(f"| {r['turn']} | {r['result_lines']} | {r['wall_ms']:.0f} | {r['cpu_ms']:.0f} | {u['n']} | {u['total']/n:.1f} / {u['max']:.1f} | {g['total']:.0f} | {b['total']:.0f} | {w['n']} | {r['late_max']:.0f} / {r['late_p99']:.0f} / {r['late_total']:.0f} |")
+
+for label, path in files:
+    d = json.load(open(path))
+    print(f"\n### {label}: where the rest of the CPU goes (ms per turn, calls in brackets)\n")
+    print("| turn | CPU | update_content | add_history_messages (per streamed piece) | get_history_messages | render_state | tool buttons | not in these |")
+    print("|---|---|---|---|---|---|---|---|")
+    for r in d["turns"]:
+        s = r["stats"]
+        g = lambda k: s.get(k, {"n": 0, "total": 0})
+        if r["turn"] in (1, 5, 10, 20, 30) or r is d["turns"][-1]:
+            u, a, h, rs, tb = g("update_content"), g("add_history_messages"), g("get_history_messages"), g("render_state"), g("render_tool_use_control_buttons")
+            rest = r["cpu_ms"] - u["total"] - a["total"] - rs["total"] - tb["total"]
+            print(f"| {r['turn']} | {r['cpu_ms']:.0f} | {u['total']:.0f} ({u['n']}) | {a['total']:.0f} ({a['n']}) | {h['total']:.0f} ({h['n']}) | {rs['total']:.0f} ({rs['n']}) | {tb['total']:.0f} ({tb['n']}) | {rest:.0f} |")

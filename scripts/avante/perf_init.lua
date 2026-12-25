@@ -62,6 +62,10 @@ wrap(Sidebar, "update_content", "update_content")
 wrap(Sidebar, "get_history_lines", "get_history_lines")
 wrap(require("avante.utils"), "update_buffer_lines", "update_buffer_lines")
 wrap(require("avante.history.storage"), "write", "history_write")
+wrap(Sidebar, "add_history_messages", "add_history_messages")
+wrap(Sidebar, "render_state", "render_state")
+wrap(Sidebar, "render_tool_use_control_buttons", "render_tool_use_control_buttons")
+wrap(require("avante.history"), "get_history_messages", "get_history_messages")
 
 -- loop-lateness probe
 local lates = {}
