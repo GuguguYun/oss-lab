@@ -1,0 +1,177 @@
+name: distrobox CI copy
+
+# Copy of 89luca89/distrobox's PR checks (.github/workflows/main.yml and
+# e2e.yml / e2e-matrix.yml at main 0eff9683) that run against any repo@ref:
+#   test (make test = go vet + go test), golangci-lint v2.15.0, go fmt check,
+#   codespell, commitlint over base..ref, the per-PR e2e matrix (E2E_IMAGES x
+#   podman/docker via make e2e-one) and the distro-agnostic commands suite
+#   (make e2e-commands) on both backends.
+# Not copied: the shell-script linters (dash / shfmt / shellcheck / bashate /
+# shell-funcheck), which only look at internal/inside-distrobox/assets, and
+# the NVIDIA VM job.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: 89luca89/distrobox
+      ref:
+        default: main
+      base:
+        description: commitlint range start (upstream main sha)
+        default: ""
+      e2e:
+        description: run the e2e matrix (true/false)
+        default: "true"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  info:
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.set.outputs.images }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: set
+        run: |
+          echo "images=$(make -s print-E2E_IMAGES | jq -R -c 'split(" ") | map(select(length > 0))')" >> "$GITHUB_OUTPUT"
+          {
+            echo "### ${{ inputs.repo }}@${{ inputs.ref }} = $(git rev-parse HEAD)"
+            echo '```'
+            git log --format='%h %an <%ae> | %cn <%ce>%n    %s' -5
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: git rev-parse HEAD && make test
+
+  golangci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+
+  fmtcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: |
+          make fmt
+          if [ -n "$(git status --porcelain)" ]; then
+            git --no-pager diff
+            exit 1
+          fi
+
+  codespell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: codespell-project/actions-codespell@v2
+        with:
+          skip: .git,*.pdf,*.1,*.css,*.lock
+
+  commitlint:
+    if: inputs.base != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git fetch -q https://github.com/89luca89/distrobox.git main
+          npm install -D @commitlint/cli@20.5.0 @commitlint/config-conventional@20.5.0
+          npx commitlint --config .github/commitlint.config.js --from "${{ inputs.base }}" --to HEAD --verbose
+
+  e2e:
+    if: inputs.e2e == 'true'
+    name: e2e ${{ matrix.image }} (${{ matrix.backend }})
+    needs: info
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.info.outputs.images) }}
+        backend: [podman, docker]
+    env:
+      XDG_CACHE_HOME: "/tmp/"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - env:
+          IMAGE: ${{ matrix.image }}
+          CM: ${{ matrix.backend }}
+        run: git rev-parse HEAD && make e2e-one IMAGE="$IMAGE" CM="$CM"
+
+  commands:
+    name: commands (${{ matrix.backend }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [podman, docker]
+    env:
+      XDG_CACHE_HOME: "/tmp/"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - env:
+          CM: ${{ matrix.backend }}
+        run: git rev-parse HEAD && make e2e-commands CM="$CM"

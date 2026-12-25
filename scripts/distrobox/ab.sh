@@ -95,6 +95,13 @@ if has signals; then
 		probe "s_dashenter_$sig" "s=\$(date +%s); timeout -s $sig 5 \$DBXE \"\$N\" -- sleep 40; rc=\$?; e=\$(date +%s); echo rc=\$rc elapsed=\$((e-s)); sleep 2; echo left=\$(\"\$CM\" exec \"\$N\" sh -c \"\$count_sleep\")"
 		"$CM" exec "$N" sh -c "$kill_sleep" > /dev/null 2>&1
 	done
+	# SIGTERM to the distrobox pid only (a supervisor / IDE / KillMode=process)
+	for sig in TERM HUP; do
+		probe "s_kill_$sig" "s=\$(date +%s); \$DBX enter \"\$N\" -- sleep 40 & pid=\$!; sleep 6; kill -$sig \$pid; wait \$pid; rc=\$?; e=\$(date +%s); echo rc=\$rc elapsed=\$((e-s)); sleep 2; echo left=\$(\"\$CM\" exec \"\$N\" sh -c \"\$count_sleep\")"
+		"$CM" exec "$N" sh -c "$kill_sleep" > /dev/null 2>&1
+		probe "s_kill_dashenter_$sig" "s=\$(date +%s); \$DBXE \"\$N\" -- sleep 40 & pid=\$!; sleep 6; kill -$sig \$pid; wait \$pid; rc=\$?; e=\$(date +%s); echo rc=\$rc elapsed=\$((e-s)); sleep 2; echo left=\$(\"\$CM\" exec \"\$N\" sh -c \"\$count_sleep\")"
+		"$CM" exec "$N" sh -c "$kill_sleep" > /dev/null 2>&1
+	done
 	probe s_timeout_TERM_tty "s=\$(date +%s); timeout -s TERM 5 script -qec \"\$DBX enter \$N -- sleep 40\" /dev/null; rc=\$?; e=\$(date +%s); echo rc=\$rc elapsed=\$((e-s)); sleep 2; echo left=\$(\"\$CM\" exec \"\$N\" sh -c \"\$count_sleep\")"
 	"$CM" exec "$N" sh -c "$kill_sleep" > /dev/null 2>&1
 fi
