@@ -1,0 +1,200 @@
+name: crawl4ai ci
+
+# Copy of unclecode/crawl4ai .github/workflows/security.yml (security-offline, posture-gate)
+# for any repo@ref. Upstream runs no tests on other paths, so this also runs tests/unit
+# (ref vs base, junit outcomes compared), black on new test files, and the browser-based
+# dispatcher tests in tests/async/test_dispatchers.py (ref vs base).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/crawl4ai
+      ref:
+        default: perf/dispatcher-queue-rescore
+      base_repo:
+        default: unclecode/crawl4ai
+      base_ref:
+        default: develop
+      new_tests:
+        description: "test files added by the ref (run verbose, black-checked, also run against base)"
+        default: "tests/unit/test_dispatcher_queue_rescore.py"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  security-offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install -r deploy/docker/requirements.txt
+          pip install pytest pytest-asyncio
+      - name: Run security suite
+        run: |
+          pytest deploy/docker/tests/test_security_*.py -q
+
+  posture-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install -r deploy/docker/requirements.txt
+          pip install pytest pytest-asyncio
+      - name: Default-posture gate
+        run: |
+          pytest deploy/docker/tests/test_security_default_posture.py -q
+
+  unit:
+    name: tests/unit (py${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: head
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: |
+          echo "- head: $(git -C head log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- base: $(git -C base log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          for t in ${{ inputs.new_tests }}; do cp head/$t base/$t; done
+          for s in head base; do
+            python -m venv /tmp/v-$s
+            /tmp/v-$s/bin/pip install -q -e ./$s pytest pytest-asyncio
+          done
+          /tmp/v-head/bin/pip freeze | grep -i -E "^(pytest|pytest-asyncio|crawl4ai)=" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: New tests on head
+        run: |
+          cd head && /tmp/v-head/bin/python -m pytest -v -p no:cacheprovider ${{ inputs.new_tests }} 2>&1 | tee /tmp/new-head.txt
+          grep -E "passed|failed" /tmp/new-head.txt | tail -1 | sed 's/^/head new tests: /' >> "$GITHUB_STEP_SUMMARY"
+      - name: New tests on base (behaviour pinned, should pass both ways)
+        continue-on-error: true
+        run: |
+          cd base && /tmp/v-base/bin/python -m pytest -v -p no:cacheprovider ${{ inputs.new_tests }} 2>&1 | tee /tmp/new-base.txt
+          grep -E "passed|failed" /tmp/new-base.txt | tail -1 | sed 's/^/base new tests: /' >> "$GITHUB_STEP_SUMMARY"
+      - name: tests/unit, head vs base
+        run: |
+          for s in head base; do
+            (cd $s && timeout 1500 /tmp/v-$s/bin/python -m pytest tests/unit -q -p no:cacheprovider --junitxml=/tmp/junit-$s.xml > /tmp/unit-$s.txt 2>&1 || true)
+            tail -1 /tmp/unit-$s.txt | sed "s/^/$s tests\/unit: /" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          def outcomes(p):
+              out = {}
+              for tc in ET.parse(p).iter("testcase"):
+                  k = f"{tc.get('classname')}::{tc.get('name')}"
+                  st = "passed"
+                  for c in tc:
+                      if c.tag in ("failure", "error", "skipped"):
+                          st = c.tag
+                  out[k] = st
+              return out
+          h, b = outcomes("/tmp/junit-head.xml"), outcomes("/tmp/junit-base.xml")
+          diff = sorted(k for k in set(h) | set(b) if h.get(k) != b.get(k))
+          print(f"\nOutcome differences head vs base in tests/unit: {len(diff)}")
+          for k in diff[:50]:
+              print(f"- {k}: base={b.get(k)} head={h.get(k)}")
+          bad = [k for k, v in h.items() if v in ("failure", "error")]
+          print(f"\nhead failures/errors: {len(bad)}")
+          for k in bad[:50]:
+              print(f"- {k}")
+          if diff:
+              raise SystemExit(1)
+          PY
+
+  style:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          git log -1 --format='%H %s' | tee -a "$GITHUB_STEP_SUMMARY"
+          pip install -q black pyflakes
+          black --version
+          black --check --diff ${{ inputs.new_tests }}
+          pyflakes ${{ inputs.new_tests }}
+
+  dispatcher-browser:
+    name: tests/async/test_dispatchers.py (browser), head vs base
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: head
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          echo "- head: $(git -C head log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- base: $(git -C base log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          for s in head base; do
+            python -m venv /tmp/v-$s
+            /tmp/v-$s/bin/pip install -q -e ./$s pytest pytest-asyncio
+          done
+          /tmp/v-head/bin/python -m playwright install --with-deps chromium
+      - name: Run
+        run: |
+          for s in head base; do
+            (cd $s && timeout 1200 /tmp/v-$s/bin/python -m pytest tests/async/test_dispatchers.py -v -p no:cacheprovider > /tmp/disp-$s.txt 2>&1 || true)
+            tail -1 /tmp/disp-$s.txt | sed "s/^/$s: /" | tee -a "$GITHUB_STEP_SUMMARY"
+            grep -E "PASSED|FAILED|ERROR" /tmp/disp-$s.txt | sed "s/^/    $s /" >> "$GITHUB_STEP_SUMMARY" || true
+          done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: dispatcher-browser
+          path: /tmp/disp-*.txt

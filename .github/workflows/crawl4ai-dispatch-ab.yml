@@ -1,0 +1,111 @@
+name: crawl4ai dispatch A/B
+
+# MemoryAdaptiveDispatcher queue re-scoring: up to three refs on the same runner.
+#  - ab:    arun_many over a local nginx site (HTTP strategy, no browser), refs take turns,
+#           wall / CPU per run, dequeue order and per-URL output compared between refs;
+#  - micro: one _update_queue_priorities pass vs queue length, plus a frozen-clock order check;
+#  - sim:   fake crawler + fake clock (requeues, fairness_timeout crossed): crawl_url order compared.
+
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: "label=owner/repo@ref, space separated (first one is the base)"
+        default: "base=unclecode/crawl4ai@develop proto2=GuguguYun/crawl4ai@perf-dispatcher-requeue-exact new=GuguguYun/crawl4ai@perf/dispatcher-queue-rescore"
+      runner:
+        default: ubuntu-24.04
+      python:
+        default: "3.12"
+      sizes:
+        description: "arun_many sizes ('' = skip the crawl A/B)"
+        default: "4000 16000"
+      rounds:
+        default: "3"
+      micro_sizes:
+        default: "1000 4000 16000 64000"
+      sim_sizes:
+        default: "4000 16000"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python }}
+      - name: Install refs
+        run: |
+          echo "### runner ${{ inputs.runner }}, $(nproc) CPUs, $(python -VV | head -1)" >> "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E "Model name|^CPU\(s\)" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          : > /tmp/labels
+          for spec in ${{ inputs.refs }}; do
+            label=${spec%%=*}; rest=${spec#*=}; repo=${rest%@*}; ref=${rest#*@}
+            git clone -q --filter=blob:none "https://github.com/$repo" "/tmp/src-$label"
+            git -C "/tmp/src-$label" checkout -q "$ref"
+            echo "- $label: $repo@$ref = $(git -C /tmp/src-$label log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            python -m venv "/tmp/v-$label" && "/tmp/v-$label/bin/pip" install -q "/tmp/src-$label"
+            echo "$label" >> /tmp/labels
+          done
+          first=$(head -1 /tmp/labels)
+          /tmp/v-$first/bin/pip freeze | grep -i -E "^(crawl4ai|aiohttp|lxml|psutil)=" | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - name: Micro (one re-scoring pass)
+        if: inputs.micro_sizes != ''
+        run: |
+          mkdir -p /tmp/res
+          for l in $(cat /tmp/labels); do
+            /tmp/v-$l/bin/python -I lab/scripts/crawl4ai-dispatch/micro.py "${{ inputs.micro_sizes }}" | grep '^RESULT' | sed "s/^RESULT /$l /" | tee -a /tmp/res/micro.txt
+          done
+      - name: Sim (fake crawler, fake clock)
+        if: inputs.sim_sizes != ''
+        run: |
+          for n in ${{ inputs.sim_sizes }}; do
+            for mode in list stream; do
+              for l in $(cat /tmp/labels); do
+                /tmp/v-$l/bin/python -I lab/scripts/crawl4ai-dispatch/sim.py $n /tmp/res/sim-$l-$n-$mode.txt $mode | grep '^RESULT' | sed "s/^RESULT /$l /" | tee -a /tmp/res/sim.txt
+              done
+            done
+          done
+      - name: Site
+        if: inputs.sizes != ''
+        run: |
+          which nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx-core; }
+          max=0; for n in ${{ inputs.sizes }}; do [ $n -gt $max ] && max=$n; done
+          python -I lab/scripts/crawl/gen_site.py /tmp/site $max
+          bash lab/scripts/crawl/nginx.sh /tmp/site
+      - name: Crawl A/B (refs take turns)
+        if: inputs.sizes != ''
+        run: |
+          mapfile -t labels < /tmp/labels
+          k=${#labels[@]}
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            for n in ${{ inputs.sizes }}; do
+              for j in $(seq 0 $((k-1))); do
+                l=${labels[$(( (j + r - 1) % k ))]}
+                line=$(/tmp/v-$l/bin/python -I lab/scripts/crawl4ai-dispatch/ab_bench.py http://127.0.0.1:8080 $n /tmp/res $l-$n-r$r 2>>/tmp/res/err-$l.txt | grep '^RESULT' | sed 's/^RESULT //')
+                echo "{\"round\": $r, \"label\": \"$l\", \"r\": ${line:-null}}" | tee -a /tmp/res/ab.jsonl
+              done
+            done
+          done
+      - name: Summary
+        if: always()
+        run: |
+          python -I lab/scripts/crawl4ai-dispatch/summary.py /tmp/res /tmp/labels >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: crawl4ai-dispatch-ab-${{ inputs.runner }}-py${{ inputs.python }}
+          path: |
+            /tmp/res/*.txt
+            /tmp/res/*.jsonl
+          retention-days: 30
