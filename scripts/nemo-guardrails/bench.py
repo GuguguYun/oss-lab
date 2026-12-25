@@ -1,8 +1,8 @@
 """NeMo Guardrails framework overhead against fakellm (OpenAI compatible, no key).
 
 python bench.py import
-python bench.py init <config dir>
-python bench.py gen <config dir> <n> <concurrency> [profile_out]
+python bench.py init <engine: llmrails|guardrails> <config dir>
+python bench.py gen <engine> <config dir> <n> <concurrency> [profile_out]
 python bench.py direct <n> <concurrency>
 Prints one JSON line.
 """
@@ -55,19 +55,25 @@ def main():
         r.update(mode="direct", n=n, c=c)
         print(json.dumps(r))
         return
-    cfg_dir = sys.argv[2]
+    engine, cfg_dir = sys.argv[2], sys.argv[3]
     t0 = time.perf_counter()
-    from nemoguardrails import LLMRails, RailsConfig
+    import warnings
+    warnings.simplefilter("ignore")
+    from nemoguardrails import LLMRails, RailsConfig, Guardrails
+    from nemoguardrails.guardrails.guardrails import Guardrails as _G
     t1 = time.perf_counter()
     config = RailsConfig.from_path(cfg_dir)
     t2 = time.perf_counter()
-    rails = LLMRails(config)
+    if engine == "guardrails":
+        rails = _G(config, require_iorails=True)
+    else:
+        rails = _G(config, use_iorails=False)
     t3 = time.perf_counter()
     if mode == "init":
-        print(json.dumps({"mode": "init", "cfg": os.path.basename(cfg_dir), "import_s": t1 - t0, "config_s": t2 - t1, "llmrails_s": t3 - t2}))
+        print(json.dumps({"mode": "init", "engine": engine, "cfg": os.path.basename(cfg_dir), "import_s": t1 - t0, "config_s": t2 - t1, "llmrails_s": t3 - t2}))
         return
-    n, c = int(sys.argv[3]), int(sys.argv[4])
-    prof = sys.argv[5] if len(sys.argv) > 5 else None
+    n, c = int(sys.argv[4]), int(sys.argv[5])
+    prof = sys.argv[6] if len(sys.argv) > 6 else None
     stats = {}
 
     async def fn():
@@ -91,7 +97,7 @@ def main():
         return await run_many(fn, n, c)
     r = asyncio.run(go())
     last = stats.get("last")
-    r.update(mode="gen", cfg=os.path.basename(cfg_dir), n=n, c=c, reply=str(last)[:120])
+    r.update(mode="gen", engine=engine, cfg=os.path.basename(cfg_dir), n=n, c=c, reply=str(last)[:120])
     print(json.dumps(r))
 
 

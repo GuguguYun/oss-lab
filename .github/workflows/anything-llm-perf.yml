@@ -1,0 +1,67 @@
+name: anything-llm perf
+
+# AnythingLLM server only (no frontend, no collector): startup, memory, developer-API chat overhead and
+# how it changes as a workspace fills up, against fakellm (OpenAI compatible chat + embeddings): no real key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: Mintplex-Labs/anything-llm
+      ref:
+        default: master
+      rounds:
+        default: "3"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build
+        env:
+          # @vscode/ripgrep's postinstall downloads its binary through the GitHub API
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p bin
+          (cd lab/scripts/scan11-gw && go build -o ../../../bin/fakellm ./fakellm && go build -o ../../../bin/loadgen ./loadgen)
+          echo "- anything-llm: $(git -C src log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          cd src/server
+          yarn install --frozen-lockfile --network-timeout 600000 > /tmp/yarn.log 2>&1 || { tail -50 /tmp/yarn.log; exit 1; }
+          CHECKPOINT_DISABLE=1 npx prisma generate > /tmp/prisma.log 2>&1 || { tail -50 /tmp/prisma.log; exit 1; }
+          echo "- node $(node -v), $(nproc) cpus" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+        run: bash lab/scripts/anything-llm/perf.sh bin src out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anything-llm-perf
+          path: |
+            out
+            !out/storage-*

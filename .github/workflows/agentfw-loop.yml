@@ -47,6 +47,10 @@ jobs:
             repo: gptme/gptme
             install: "./up"
             parallel: "0"
+          - name: agentscope_bash
+            repo: agentscope-ai/agentscope
+            install: "./up"
+            parallel: "0"
     env:
       ROUNDS: ${{ inputs.rounds }}
       TOOL_BYTES: "2000"

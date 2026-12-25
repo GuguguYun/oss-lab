@@ -29,6 +29,14 @@ async def lookup(index: int) -> str:
     return f"record {index}: " + "x" * TOOL_BYTES
 
 
+def toolkit():
+    if os.environ.get("AS_TOOLS") == "builtin":
+        # the coding-agent set from agentscope's README
+        from agentscope.tool import Bash, Edit, Glob, Grep, Read, Write
+        return Toolkit(tools=[Bash(), Grep(), Glob(), Read(), Write(), Edit()])
+    return Toolkit(tools=[FunctionTool(lookup, is_read_only=True)])
+
+
 async def main():
     model = OpenAIChatModel(
         credential=OpenAICredential(api_key="sk-fake", base_url=f"http://127.0.0.1:{PORT}/v1"),
@@ -40,7 +48,7 @@ async def main():
         name="bench",
         system_prompt="You are a benchmark agent.",
         model=model,
-        toolkit=Toolkit(tools=[FunctionTool(lookup, is_read_only=True)]),
+        toolkit=toolkit(),
         react_config=ReActConfig(max_iters=ROUNDS + 5),
     )
     agent.state.permission_context.mode = PermissionMode.BYPASS

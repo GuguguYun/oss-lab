@@ -62,3 +62,24 @@ strace -f -qq -e trace=connect -o /tmp/cold.trace node cold-volt.mjs >/dev/null 
 echo
 echo "- connect() during cold-volt.mjs: $(grep -c 'connect(' /tmp/cold.trace)"
 grep 'connect(' /tmp/cold.trace | grep -o 'sin6\?_port=htons([0-9]*)\|inet_addr("[^"]*")\|sun_path="[^"]*"' | sort | uniq -c | sed 's/^/  - /'
+
+echo
+echo "### model registry refresh at import (NODE_ENV not production): first run vs cached vs NODE_ENV=production"
+echo
+med() { sort -n | sed -n "$(( ($1 + 1) / 2 ))p"; }
+timeit() { # n cmd...
+  local n=$1; shift; local ts=()
+  for i in $(seq $n); do s=$(date +%s%N); "$@" >/dev/null 2>&1; e=$(date +%s%N); ts+=($(( (e - s) / 1000000 ))); done
+  printf '%s\n' "${ts[@]}" | med $n
+}
+rm -rf ~/.voltagent node_modules/@voltagent/core/dist/registries/*.json 2>/dev/null
+s=$(date +%s%N); node --input-type=module -e "await import('@voltagent/core')" >/dev/null 2>&1; e=$(date +%s%N)
+echo "- first import with no cache (downloads models.dev): $(( (e - s) / 1000000 )) ms"
+echo "- files written: $(find ~/.voltagent node_modules/@voltagent/core/dist/registries -type f -newer cold-ai.mjs 2>/dev/null | xargs -r ls -l | awk '{print $5, $9}' | paste -sd';')"
+echo "- models.dev/api.json size: $(curl -s https://models.dev/api.json | wc -c) bytes"
+echo
+echo '| case | import only ms | cold start to first answer ms |'
+echo '|---|---|---|'
+echo "| default (cache present) | $(timeit 11 node --input-type=module -e "await import('@voltagent/core')") | $(timeit 11 node cold-volt.mjs) |"
+echo "| NODE_ENV=production | $(timeit 11 env NODE_ENV=production node --input-type=module -e "await import('@voltagent/core')") | $(timeit 11 env NODE_ENV=production node cold-volt.mjs) |"
+echo "| ai SDK only | $(timeit 11 node --input-type=module -e "await import('ai'); await import('@ai-sdk/openai')") | $(timeit 11 node cold-ai.mjs) |"

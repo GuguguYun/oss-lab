@@ -1,0 +1,64 @@
+name: agentfw-import-ab
+# Import-time A/B: upstream ref vs the same ref + a patch from scripts/agentfw/patches,
+# on the same runner, alternating. Optional project test command on head.
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        required: true
+      ref:
+        default: "main"
+      patch:
+        description: "file under scripts/agentfw/patches"
+        required: true
+      stmts:
+        description: "statements separated by |"
+        required: true
+      py:
+        default: "3.12"
+      testcmd:
+        default: ""
+      runner:
+        default: "ubuntu-24.04"
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.py }}
+      - name: install base and head
+        run: |
+          set -eux
+          pip install -q uv
+          git clone -q https://github.com/${{ inputs.repo }}.git /tmp/src-base
+          git -C /tmp/src-base checkout -q ${{ inputs.ref }}
+          echo "CHECKOUT base ${{ inputs.repo }} $(git -C /tmp/src-base rev-parse HEAD)"
+          cp -a /tmp/src-base /tmp/src-head
+          git -C /tmp/src-head -c user.name=lab -c user.email=lab@example.com am -q $GITHUB_WORKSPACE/scripts/agentfw/patches/${{ inputs.patch }}
+          echo "CHECKOUT head = base + ${{ inputs.patch }} -> $(git -C /tmp/src-head rev-parse HEAD), patch sha256 $(sha256sum $GITHUB_WORKSPACE/scripts/agentfw/patches/${{ inputs.patch }} | cut -c1-16)"
+          for side in base head; do
+            uv venv -q /tmp/venv-$side --python "$(which python)"
+            uv pip install -q --python /tmp/venv-$side/bin/python /tmp/src-$side
+          done
+      - name: alternate
+        run: |
+          IFS='|' read -ra S <<< "${{ inputs.stmts }}"
+          cd /tmp
+          { echo "# import A/B ${{ inputs.repo }}@${{ inputs.ref }} vs + ${{ inputs.patch }} on ${{ inputs.runner }} ($(nproc) CPUs)"; python3 $GITHUB_WORKSPACE/scripts/agentfw/import_ab.py /tmp/venv-base/bin/python /tmp/venv-head/bin/python 31 -- "${S[@]}"; } | tee -a $GITHUB_STEP_SUMMARY
+  tests:
+    if: inputs.testcmd != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.py }}
+      - name: project tests on head
+        run: |
+          set -x
+          git clone -q https://github.com/${{ inputs.repo }}.git /tmp/src && cd /tmp/src && git checkout -q ${{ inputs.ref }}
+          git -c user.name=lab -c user.email=lab@example.com am -q $GITHUB_WORKSPACE/scripts/agentfw/patches/${{ inputs.patch }}
+          echo "CHECKOUT head $(git rev-parse HEAD) (base $(git rev-parse HEAD~1))"
+          bash -c "${{ inputs.testcmd }}" 2>&1 | tail -n 80
