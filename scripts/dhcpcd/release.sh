@@ -12,6 +12,7 @@
 #               (release everything and exit) and 2s later the carrier on
 #               vc drops while RELEASE6 is being retransmitted: does the
 #               manager still exit?
+#     mode kall dual stack, plain "dhcpcd -k" with the servers answering
 # The manager also runs on a second uplink (vc2) so it keeps running.
 # After the command: hook reasons for vc, addresses, delegated prefixes,
 # leases the servers handed out after the command.
@@ -82,7 +83,7 @@ conf=$OUT/dhcpcd.conf
 	echo "noipv4ll"
 	echo "allowinterfaces vc vc2 dn0"
 	[ "$MODE" = v4x ] && echo "release"
-	if [ "$MODE" = ds ] || [ "$MODE" = r6down ]; then
+	if [ "$MODE" = ds ] || [ "$MODE" = r6down ] || [ "$MODE" = kall ]; then
 		echo "interface vc"
 		echo "	ia_na 1"
 		echo "	ia_pd 2 dn0/1/64"
@@ -97,7 +98,7 @@ conf=$OUT/dhcpcd.conf
 	echo "	noipv6rs"
 } >"$conf"
 
-if [ "$MODE" = ds ] || [ "$MODE" = r6down ]; then
+if [ "$MODE" = ds ] || [ "$MODE" = r6down ] || [ "$MODE" = kall ]; then
 	cat >"$OUT/radvd.conf" <<EOF
 interface vs {
 	AdvSendAdvert on;
@@ -146,15 +147,19 @@ echo "$("$D" --version | head -1), mode $MODE" | tee -a "$OUT/summary.txt"
 sleep 25
 state bound
 
-if [ "$MODE" = r6down ]; then
-	kill "$KEA"
-	sleep 1
+if [ "$MODE" = r6down ] || [ "$MODE" = kall ]; then
+	if [ "$MODE" = r6down ]; then
+		kill "$KEA"
+		sleep 1
+	fi
 	T0=$(date +%s)
 	timeout 90 ip netns exec cli "$D" -f "$conf" -k >"$OUT/ctl.log" 2>&1 &
 	CTL=$!
 	sleep 2
-	ip -n srv link set vs down
-	echo "carrier on vc dropped 2s after dhcpcd -k" | tee -a "$OUT/summary.txt"
+	if [ "$MODE" = r6down ]; then
+		ip -n srv link set vs down
+		echo "carrier on vc dropped 2s after dhcpcd -k" | tee -a "$OUT/summary.txt"
+	fi
 	for i in $(seq 1 60); do kill -0 "$MGR" 2>/dev/null || break; sleep 1; done
 	if kill -0 "$MGR" 2>/dev/null; then
 		echo "manager STILL RUNNING 60s after dhcpcd -k" | tee -a "$OUT/summary.txt"
@@ -166,6 +171,9 @@ if [ "$MODE" = r6down ]; then
 	else
 		echo "manager exited $(( $(date +%s) - T0 ))s after dhcpcd -k" | tee -a "$OUT/summary.txt"
 	fi
+	echo "hook reasons after dhcpcd -k: $(awk -v t="$T0" '$1 >= t {print $2 ":" $3}' "$OUT/hook.log" | paste -sd' ' -)" | tee -a "$OUT/summary.txt"
+	[ "$MODE" = kall ] && echo "Kea: $(grep -c DHCP6_RELEASE_ "$OUT/kea.log") RELEASE log lines" | tee -a "$OUT/summary.txt"
+	echo "addresses left on vc / dn0: $(ip -n cli -o addr show scope global | awk '$2 == "vc" || $2 == "dn0" {print $2 "=" $4}' | paste -sd' ' -)" | tee -a "$OUT/summary.txt"
 	wait "$CTL"; echo "dhcpcd -k client: exit $? ($(tail -1 "$OUT/ctl.log"))" | tee -a "$OUT/summary.txt"
 	wait "$MGR"; echo "manager exit status: $?" | tee -a "$OUT/summary.txt"
 	cleanup
