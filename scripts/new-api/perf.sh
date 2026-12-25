@@ -73,6 +73,26 @@ scen() { # $1 label prefix, $2 base url, $3 auth header
   "$BIN/loadgen" -url "$u" -H "$3" -body "$SMALL_ST" -stream -c 200 -n 8000 -warmup 400 -label "$L|st16_c200" >> "$RES"
 }
 
+# 0) CPU profile under load (SCEN=profile): pprof on :8005 while 50 clients send small non-streaming requests
+if [ "${SCEN:-full}" = profile ]; then
+  for v in $VARIANTS; do
+    for s in "${SIDES[@]}"; do
+      EXTRA="ENABLE_PPROF=true" start_na "$BIN/$s" "$v" "$OUT/$s-$v-prof.log" || exit 1
+      setup_na || { tail -80 "$OUT/$s-$v-prof.log"; exit 1; }
+      "$BIN/loadgen" -url http://127.0.0.1:3000/v1/chat/completions -H "Authorization: Bearer $KEY" -body "$SMALL" -c 50 -n 30000 -warmup 500 -label "prof/$s/$v|ns16_c50" >> "$RES" &
+      lg=$!
+      sleep 3
+      curl -sS -o "$OUT/cpu-$s-$v.pprof" "http://127.0.0.1:8005/debug/pprof/profile?seconds=10"
+      curl -sS -o "$OUT/mutex-$s-$v.txt" "http://127.0.0.1:8005/debug/pprof/goroutine?debug=1"
+      wait $lg
+      kill $NA_PID; wait $NA_PID 2>/dev/null
+      { echo "### CPU profile $s / $v (10 s under 50 clients)"; echo '```'; go tool pprof -top -nodecount=45 "$BIN/$s" "$OUT/cpu-$s-$v.pprof" 2>&1 | head -60; echo; go tool pprof -top -cum -nodecount=45 "$BIN/$s" "$OUT/cpu-$s-$v.pprof" 2>&1 | sed -n 6,60p; echo '```'; } > "$OUT/prof-$s-$v.md"
+      cat "$OUT/prof-$s-$v.md" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    done
+  done
+  exit 0
+fi
+
 # 1) SQL statements per relay request (DEBUG=true logs every statement with "[rows:")
 for v in $VARIANTS; do
   for s in "${SIDES[@]}"; do
