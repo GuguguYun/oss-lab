@@ -21,6 +21,12 @@ on:
         default: "3"
       runner:
         default: ubuntu-24.04
+      batch:
+        description: "formats for the batch throughput test ('' = skip)"
+        default: "html docx"
+      scale:
+        description: "run the size-scaling test (true/false)"
+        default: "true"
 
 permissions:
   contents: read
@@ -50,7 +56,7 @@ jobs:
           echo "- ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
           pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
           case "${{ inputs.lib }}" in
-            docling) pip install -q ./target python-docx python-pptx openpyxl ;;
+            docling) pip install -q "./target[format-office,format-html,format-markdown]" python-docx python-pptx openpyxl ;;
             unstructured) pip install -q "./target[docx,pptx,xlsx,md]" python-docx python-pptx openpyxl ;;
           esac
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
@@ -58,10 +64,17 @@ jobs:
       - name: Corpus
         run: python -I lab/scripts/rag-ingest/gen_corpus.py /tmp/corpus "${{ inputs.sizes }}"
       - name: Scale
+        if: inputs.scale == 'true'
         run: |
           python -I lab/scripts/rag-ingest/scale.py "${{ inputs.lib }}" /tmp/corpus /tmp/out "${{ inputs.formats }}" "${{ inputs.repeats }}" | tee /tmp/out.log
           sed -n '/^setup/,$p' /tmp/out.log >> "$GITHUB_STEP_SUMMARY"
           for f in /tmp/out/*-profile.txt; do echo "### $(basename $f)"; echo '```'; grep -A 32 'Ordered by: internal time' "$f" | head -34; echo '```'; done >> "$GITHUB_STEP_SUMMARY"
+      - name: Batch throughput (serial vs process pool)
+        if: inputs.batch != ''
+        run: |
+          echo "| lib | fmt | docs | serial | pool | speed-up |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          for f in ${{ inputs.batch }}; do python -I lab/scripts/rag-ingest/batch.py "${{ inputs.lib }}" /tmp/corpus "$f" 250 200 | tee -a "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v6
         if: always()
         with:
