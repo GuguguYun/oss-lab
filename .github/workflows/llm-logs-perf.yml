@@ -1,0 +1,133 @@
+name: llm logs A/B
+
+# simonw/llm `llm logs`: output comparison and timing, base vs head, on generated log databases.
+# No real model and no key: the CLI's echo model, a scripted test plugin (scripts/llm/rich_plugin)
+# and the OpenAI plugin pointed at a local fake server. See scripts/llm/logs_gen.py and logs_ab.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: simonw/llm
+      base_ref:
+        default: main
+      head_repo:
+        default: GuguguYun/llm
+      head_ref:
+        required: true
+      rich:
+        default: "6"
+      singles:
+        default: "3000"
+      turns:
+        default: "200"
+      rounds:
+        default: "3"
+      runs:
+        default: "10"
+      cmds:
+        default: "--version;logs list --short -n 0;logs -n 0 --json;logs -n 0;logs;logs -n 50;logs --cid {longest} -n 0;logs -q lorem -n 20;logs -T lab_lookup -n 0 --json"
+      runner:
+        default: ubuntu-24.04
+      python:
+        default: "3.12"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base_ref }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head_ref }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ inputs.python }}
+      - name: Install both sides
+        run: |
+          for s in base head; do
+            python -m venv /tmp/v-$s
+            /tmp/v-$s/bin/pip install -q ./$s llm-echo==0.3a3 ./lab/scripts/llm/rich_plugin
+            echo "- $s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- runner: ${{ inputs.runner }}, $(lscpu | grep 'Model name' | sed 's/  */ /g'), $(nproc) CPUs" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "- $(/tmp/v-base/bin/python -c 'import sys, sqlite3; print("python", sys.version.split()[0], "sqlite", sqlite3.sqlite_version)')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Generate log databases
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 5 > /tmp/fake.out 2>&1 &
+          echo $! > /tmp/fake.pid
+          sleep 1
+          export PYTHONPATH=
+          time /tmp/v-base/bin/python lab/scripts/llm/logs_gen.py --user /tmp/u-rich --rich ${{ inputs.rich }} --legacy 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          time /tmp/v-base/bin/python lab/scripts/llm/logs_gen.py --user /tmp/u-big --rich 2 --singles ${{ inputs.singles }} --turns ${{ inputs.turns }} --legacy 5 | tee -a "$GITHUB_STEP_SUMMARY"
+          kill $(cat /tmp/fake.pid)
+      - name: Compare output (varied database)
+        run: |
+          python lab/scripts/llm/logs_ab.py --side base=/tmp/v-base/bin/llm --side head=/tmp/v-head/bin/llm \
+            --user /tmp/u-rich --phases compare --out /tmp/ab-rich || echo "COMPARE_FAILED=1" >> "$GITHUB_ENV"
+          cat /tmp/ab-rich.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Compare output (big database)
+        run: |
+          python lab/scripts/llm/logs_ab.py --side base=/tmp/v-base/bin/llm --side head=/tmp/v-head/bin/llm \
+            --user /tmp/u-big --phases compare --out /tmp/ab-big || echo "COMPARE_FAILED=1" >> "$GITHUB_ENV"
+          cat /tmp/ab-big.md >> "$GITHUB_STEP_SUMMARY"
+      - name: SQL statements and wall time (big database)
+        run: |
+          python lab/scripts/llm/logs_ab.py --side base=/tmp/v-base/bin/llm --side head=/tmp/v-head/bin/llm \
+            --user /tmp/u-big --phases sql,time --rounds ${{ inputs.rounds }} --runs ${{ inputs.runs }} \
+            --cmds "${{ inputs.cmds }}" --out /tmp/ab-time
+          cat /tmp/ab-time.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Query plans (big database)
+        run: |
+          {
+          echo '## query plans'
+          echo '```'
+          /tmp/v-head/bin/python - <<'EOF'
+          import json, sqlite3
+          import llm.logs as L
+          db = sqlite3.connect("/tmp/u-big/logs.db")
+          rows = db.execute("select id, tip_message_hash from turns order by id desc limit 3").fetchall()
+          params = {"hashes": json.dumps([r[1] for r in rows]), "turn_ids": json.dumps([r[0] for r in rows])}
+          for name in ["CHAIN_MESSAGES_SQL", "TURNS_TOOLS_SQL", "LOG_TOOLS_SQL", "LOG_FRAGMENTS_SQL", "LOG_TOOL_PARTS_SQL", "LOG_TOOL_INSTANCES_SQL"]:
+              print("head", name)
+              for r in db.execute("explain query plan " + getattr(L, name), params):
+                  print("   ", r[3])
+          print("base per-turn tools query")
+          base_sql = """select tools.id, tools.hash, tools.name, tools.description,
+                 tools.input_schema, tool_instances.name as instance_name,
+                 tool_instances.arguments as instance_arguments
+          from tools join turn_tools on turn_tools.tool_id = tools.id
+          left join tool_instances on tool_instances.id = turn_tools.instance_id
+          where turn_tools.turn_id = ?"""
+          for r in db.execute("explain query plan " + base_sql, [rows[0][0]]):
+              print("   ", r[3])
+          EOF
+          echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Result
+        run: |
+          if [ -n "$COMPARE_FAILED" ]; then echo "output differs, see the compare steps"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: llm-logs-ab-${{ inputs.runner }}
+          path: |
+            /tmp/ab-*
+            /tmp/u-rich/logs.db

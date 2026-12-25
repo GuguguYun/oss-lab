@@ -1,0 +1,15 @@
+[project]
+name = "llm-lab-rich"
+version = "0.1"
+description = "Test-only llm plugin: a scripted model and two toolboxes, for building varied log databases"
+dependencies = ["llm"]
+
+[project.entry-points.llm]
+lab_rich = "llm_lab_rich"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["llm_lab_rich"]
