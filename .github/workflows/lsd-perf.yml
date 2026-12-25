@@ -54,7 +54,7 @@ jobs:
         run: |
           sudo apt-get update -q >/dev/null
           for p in strace hyperfine acl valgrind; do sudo apt-get install -y -q $p >/dev/null 2>&1 || echo "apt: no $p"; done
-          if ! command -v hyperfine >/dev/null; then
+          if ! hyperfine -N --runs 1 true >/dev/null 2>&1; then   # missing, or too old for -N (22.04 has 1.12)
             curl -sSL -o /tmp/hyperfine.deb "https://github.com/sharkdp/hyperfine/releases/download/v1.19.0/hyperfine_1.19.0_$(dpkg --print-architecture).deb"
             sudo dpkg -i /tmp/hyperfine.deb >/dev/null
           fi
