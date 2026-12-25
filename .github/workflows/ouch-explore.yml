@@ -1,0 +1,75 @@
+name: ouch explore
+
+# Where does ouch (ouch-org/ouch) spend its time compared with the reference tools
+# (pigz, zstd, lz4, xz, plzip, lbzip2, 7z, zip)? Linux release tarball as the big file,
+# its tree as the many-small-files case. Results in the job summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: ouch-org/ouch
+      ref:
+        default: main
+      linux:
+        default: "6.12"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: ouch
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pigz zstd lz4 xz-utils lzip plzip bzip2 lbzip2 p7zip-full zip unzip strace time >/dev/null
+          sudo apt-get install -y -qq bzip3 >/dev/null || true
+          command -v rustup || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+          df -h / /mnt || true
+      - name: Build
+        run: |
+          export PATH=$HOME/.cargo/bin:$PATH
+          cd ouch
+          echo "- ouch: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo build --release --locked 2>&1 | tail -3
+          ls -la target/release/ouch
+      - name: Data
+        run: |
+          W=/mnt/w
+          sudo mkdir -p $W && sudo chown $USER $W || { W=$HOME/w; mkdir -p $W; }
+          avail=$(df --output=avail -k $W | tail -1)
+          [ "$avail" -gt 20000000 ] || { W=$HOME/w; mkdir -p $W; }
+          echo "W=$W" >> "$GITHUB_ENV"
+          cd $W
+          v=${{ inputs.linux }}
+          curl -sSfL -o linux.tar.xz https://cdn.kernel.org/pub/linux/kernel/v${v%%.*}.x/linux-$v.tar.xz
+          xz -dc -T0 linux.tar.xz > linux.tar
+          tar -xf linux.tar && mv linux-$v linux
+          rm linux.tar.xz
+          df -h $W
+      - name: Explore
+        run: |
+          {
+            echo '```'
+            bash lab/scripts/ouch/explore.sh "$GITHUB_WORKSPACE/ouch/target/release/ouch" "$W" 2>&1
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
