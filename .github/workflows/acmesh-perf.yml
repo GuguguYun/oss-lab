@@ -20,6 +20,11 @@ on:
       profile:
         description: 'cert count for one strace + xtrace profile per ref (0 = skip)'
         default: '0'
+      mixca:
+        description: '1 = also renew certs of two CAs in one home'
+        default: '0'
+      measure:
+        default: '1'
 
 permissions:
   contents: read
@@ -49,6 +54,7 @@ jobs:
             echo -n "$l: "; scripts/acmesh/env.sh src "${r%@*}" "${r#*@}" "/opt/src-$l" | tee -a env.txt
           done
       - name: Measure
+        if: inputs.measure == '1'
         run: |
           for v in ${{ inputs.vers }}; do l=${v%%=*}
             scripts/acmesh/perf.sh "$l" "/opt/src-$l" "out/$l" ${{ inputs.n }} "${{ inputs.delays }}" ${{ inputs.runs }}
@@ -60,16 +66,22 @@ jobs:
           for v in ${{ inputs.vers }}; do l=${v%%=*}
             scripts/acmesh/profile.sh "$l" "/opt/src-$l" "prof/$l" ${{ inputs.profile }}
           done
+      - name: Mixed CAs
+        if: inputs.mixca == '1'
+        run: |
+          scripts/acmesh/mixca.sh start | tee -a env.txt
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; scripts/acmesh/mixca.sh "$l" "/opt/src-$l" "mix/$l"; done
       - name: Summary
         if: always()
         run: |
-          { echo "### ${{ matrix.runner }}"; echo '```'; cat env.txt; echo; cat out/*/summary.txt 2>/dev/null; cat prof/*/execs.txt prof/*/functions.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### ${{ matrix.runner }}"; echo '```'; cat env.txt; echo; cat out/*/summary.txt mix/*/summary.txt prof/*/execs.txt prof/*/functions.txt 2>/dev/null || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: perf-${{ matrix.runner }}
           path: |
             out/*/summary.txt
+            mix/*/summary.txt
             prof/*/execs.txt
             prof/*/functions.txt
             env.txt
