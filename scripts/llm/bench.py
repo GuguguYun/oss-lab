@@ -226,6 +226,65 @@ def logs(sides, port, singles, convo_turns, runs, md):
         md.append(f"| `llm {c}` | " + " | ".join(f"{v[s][0]} | {v[s][1]}" for s in sides) + " |")
 
 
+def probe(sides, port, singles, turns, md):
+    """Where the time goes: deep importtime, cProfile of one prompt, SQL histograms."""
+    s = list(sides)[0]
+    exe = sides[s]
+    pyexe = str(pathlib.Path(exe).parent / "python")
+    user = mkuser(port)
+    # importtime, all depths: biggest self times and cumulative times under llm
+    p = subprocess.run([pyexe, "-X", "importtime", "-c", "import llm.cli"], env=env_for(user),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    rows = []
+    for line in p.stderr.splitlines():
+        m = re.match(r"import time:\s+(\d+) \|\s+(\d+) \|(\s*)(\S+)", line)
+        if m:
+            rows.append((int(m.group(1)), int(m.group(2)), len(m.group(3)), m.group(4)))
+    md.append(f"\n## probe ({s}): `import llm.cli` biggest cumulative imports at any depth (us)\n")
+    md.append("| cumulative us | self us | depth | module |")
+    md.append("|---|---|---|---|")
+    for self_us, cum, depth, name in sorted(rows, key=lambda r: -r[1])[:45]:
+        md.append(f"| {cum} | {self_us} | {depth // 2} | {name} |")
+    # imports done during a prompt but not by `import llm.cli`
+    base = {r[3] for r in rows}
+    p = subprocess.run([pyexe, "-X", "importtime", exe, "-m", "fake", "-n", "hi"], env=env_for(user),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    extra = []
+    for line in p.stderr.splitlines():
+        m = re.match(r"import time:\s+(\d+) \|\s+(\d+) \|(\s*)(\S+)", line)
+        if m and m.group(4) not in base:
+            extra.append((int(m.group(2)), len(m.group(3)) // 2, m.group(4)))
+    md.append(f"\n## probe: modules imported by `llm -m fake -n hi` on top of `import llm.cli` (top cumulative)\n")
+    md.append("| cumulative us | depth | module |")
+    md.append("|---|---|---|")
+    for cum, depth, name in sorted(extra, key=lambda r: -r[0])[:25]:
+        md.append(f"| {cum} | {depth} | {name} |")
+    # cProfile of one prompt
+    prof = tempfile.mktemp(suffix=".prof")
+    subprocess.run([pyexe, "-m", "cProfile", "-o", prof, exe, "-m", "fake", "-n", "hi"], env=env_for(user),
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = subprocess.run([pyexe, "-c", f"import pstats; pstats.Stats({prof!r}).sort_stats('cumulative').print_stats(35)"],
+                         stdout=subprocess.PIPE, text=True).stdout
+    md.append("\n## probe: cProfile `llm -m fake -n hi` (top cumulative)\n")
+    md.append("```")
+    md.extend([l for l in out.splitlines() if l.strip()][:60])
+    md.append("```")
+    # SQL histograms on a populated db
+    cid = populate(pyexe, user, port, singles, turns)
+    for label, args in [("logs -n 3", ["logs", "-n", "3"]), ("logs list --short -n 0", ["logs", "list", "--short", "-n", "0"]),
+                        ("-c (turn %d)" % (turns + 1), ["-c", "--cid", cid, "one more"])]:
+        f, d = tempfile.mktemp(), tempfile.mktemp()
+        e = env_for(user, f)
+        e["SQLCOUNT_DETAIL"] = d
+        subprocess.run([exe, *args], env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        hist = json.load(open(d))
+        md.append(f"\n## probe: SQL statements run by `llm {label}` (total {sqlcount(f)}), most frequent\n")
+        md.append("| count | statement |")
+        md.append("|---|---|")
+        for k, v in hist[:12]:
+            md.append(f"| {v} | `{k[:200]}` |")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--side", action="append", required=True, help="label=path/to/llm")
@@ -252,6 +311,8 @@ def main():
         raw["chat"] = chat(sides, a.port, a.turns, md, a.fake_log)
     if "logs" in ph:
         logs(sides, a.port, a.singles, a.turns, max(3, a.runs // 2), md)
+    if "probe" in ph:
+        probe(sides, a.port, a.singles, a.turns, md)
     pathlib.Path(a.out + ".md").write_text("\n".join(md) + "\n")
     pathlib.Path(a.out + ".json").write_text(json.dumps(raw))
     print("\n".join(md))
