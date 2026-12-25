@@ -1,0 +1,58 @@
+name: acme.sh ntfy notify hook against a real ntfy server
+
+# A real ntfy server (auth on) and an nginx standing in for Cloudflare Access
+# (403 without the right CF-Access-Client-Id / -Secret headers): acme.sh's
+# ntfy hook for each ref, and what ntfy stored is read back.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vers:
+        default: 'dev=acmesh-official/acme.sh@dev new=GuguguYun/acme.sh@ntfy-access-headers'
+      runners:
+        default: '["ubuntu-24.04"]'
+      fetcher:
+        description: 'curl or wget'
+        default: 'curl'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ntfy:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: ${{ matrix.runner }} ${{ inputs.fetcher }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: ntfy and the Access stand-in
+        run: scripts/acmesh/ntfytest.sh setup | tee env.txt
+      - name: Sources
+        run: |
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; r=${v#*=}
+            echo -n "$l: "; scripts/acmesh/env.sh src "${r%@*}" "${r#*@}" "/opt/src-$l" | tee -a env.txt
+          done
+      - name: Scenarios
+        run: |
+          [ '${{ inputs.fetcher }}' = wget ] && export ACME_USE_WGET=1
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; scripts/acmesh/ntfytest.sh "$l" "/opt/src-$l" "out/$l"; done
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### ${{ matrix.runner }} ${{ inputs.fetcher }}"; echo '```'; cat env.txt; echo; cat out/*/summary.txt; echo; sudo cat /var/log/nginx/cfa.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          sudo cp /var/log/nginx/cfa.log out/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ntfy-${{ matrix.runner }}-${{ inputs.fetcher }}
+          path: |
+            out/
+            env.txt
