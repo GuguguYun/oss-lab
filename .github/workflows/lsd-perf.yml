@@ -1,0 +1,130 @@
+name: lsd perf
+
+# lsd (lsd-rs/lsd) listing cost on one runner: system calls per case (strace -c), wall time
+# (hyperfine, sides alternating inside each round) against GNU ls and eza, an optional
+# user-space profile, and, when a head branch is given, byte-for-byte output comparison.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: lsd-rs/lsd
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/lsd
+      head:
+        default: ""
+      rounds:
+        default: "3"
+      runs:
+        default: "20"
+      runner:
+        default: ubuntu-24.04
+      profile:
+        default: "true"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - name: Tools
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q strace hyperfine acl valgrind >/dev/null
+          sudo apt-get install -y -q eza >/dev/null 2>&1 || echo "eza not available"
+          uname -r | sed 's/^/- kernel: /' >> "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E 'Model name|^CPU\(s\)' | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
+          df -T /tmp | tail -1 | awk '{print "- /tmp filesystem: "$2}' >> "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: |
+          for side in base head; do
+            [ -d $side ] || continue
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $side && cargo build --release --locked -q) || exit 1
+            cp $side/target/release/lsd /tmp/lsd-$side
+            if [ "${{ inputs.profile }}" = true ] && [ $side = base ]; then
+              (cd $side && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release --locked -q --target-dir target-prof) && cp $side/target-prof/release/lsd /tmp/lsd-prof
+            fi
+          done
+      - name: Data
+        run: lab/scripts/lsd/mkdata.sh /tmp/lsd-data | sed 's/^/- /' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: System calls
+        run: |
+          eval "$(dircolors -b)"
+          for side in base head; do
+            [ -x /tmp/lsd-$side ] || continue
+            echo "### system calls: $side" >> "$GITHUB_STEP_SUMMARY"
+            lab/scripts/lsd/syscalls.sh /tmp/lsd-$side $side /tmp/lsd-data /tmp/lsd-out/strace | tee -a "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "### system calls: GNU ls -al flat10k" >> "$GITHUB_STEP_SUMMARY"
+          (cd /tmp/lsd-data && strace -f -c -U name,calls,errors -S calls ls --color=always -al flat10k >/dev/null) 2>&1 | head -12 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+      - name: Output comparison
+        if: inputs.head != ''
+        run: |
+          eval "$(dircolors -b)"
+          cd /tmp/lsd-data
+          bad=0; n=0
+          for env in colors nocolors; do
+            for flags in "" "-1" "-l" "-al" "-alZ" "--tree" "-lR" "-l --blocks permission,user,group,context,name" "-lL" "-lt" "-lS"; do
+              for dir in flat10k mixed tree; do
+                if [ $env = colors ]; then extra="--color=always --icon=always"; else extra="--color=never --icon=never"; fi
+                a=$(/tmp/lsd-base $extra $flags $dir 2>&1; echo "rc=$?")
+                b=$(/tmp/lsd-head $extra $flags $dir 2>&1; echo "rc=$?")
+                n=$((n+1))
+                if [ "$a" != "$b" ]; then bad=$((bad+1)); echo "DIFF: $env $flags $dir"; diff <(echo "$a") <(echo "$b") | head -20; fi
+              done
+            done
+            unset LS_COLORS
+          done
+          echo "- output comparison: $n cases, $bad differ" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Wall time
+        run: |
+          eval "$(dircolors -b)"
+          sides=(ls="ls --color=always")
+          command -v eza >/dev/null && sides+=(eza="eza --color=always --icons=always")
+          labels="ls"; command -v eza >/dev/null && labels="$labels eza"
+          for side in base head; do
+            [ -x /tmp/lsd-$side ] || continue
+            sides+=("$side=/tmp/lsd-$side --color=always --icon=always"); labels="$labels $side"
+          done
+          lab/scripts/lsd/ab.sh /tmp/lsd-data /tmp/lsd-out/time "${{ inputs.rounds }}" "${{ inputs.runs }}" "${sides[@]}"
+          echo "### wall time (${{ inputs.rounds }} rounds x ${{ inputs.runs }} runs, LS_COLORS from dircolors)" >> "$GITHUB_STEP_SUMMARY"
+          python3 -I lab/scripts/lsd/ab_summary.py /tmp/lsd-out/time "$labels" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Profile
+        if: inputs.profile == 'true'
+        run: |
+          eval "$(dircolors -b)"
+          cd /tmp/lsd-data
+          valgrind --tool=callgrind --callgrind-out-file=/tmp/lsd-out/callgrind.al /tmp/lsd-prof --color=always --icon=always -al flat10k >/dev/null 2>/tmp/lsd-out/callgrind.err || tail -5 /tmp/lsd-out/callgrind.err
+          callgrind_annotate --inclusive=yes /tmp/lsd-out/callgrind.al 2>/dev/null | head -60 > /tmp/lsd-out/callgrind-incl.txt
+          callgrind_annotate /tmp/lsd-out/callgrind.al 2>/dev/null | head -45 > /tmp/lsd-out/callgrind-self.txt
+          { echo "### callgrind, lsd -al flat10k (base)"; echo '```'; cut -c1-200 /tmp/lsd-out/callgrind-incl.txt; echo '```'; echo '```'; cut -c1-200 /tmp/lsd-out/callgrind-self.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lsd-perf-${{ github.run_id }}
+          path: /tmp/lsd-out
