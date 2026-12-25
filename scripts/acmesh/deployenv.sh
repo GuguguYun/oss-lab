@@ -42,3 +42,6 @@ sudo systemctl start ssh || sudo systemctl start sshd
 mkdir -p ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f /tmp/deploy_key && cat /tmp/deploy_key.pub >>~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i /tmp/deploy_key -T 127.0.0.1 true && echo "sshd: ok"
 mkdir -p /opt/fx/nodocker && printf '#!/bin/sh\nexit 1\n' >/opt/fx/nodocker/docker && chmod +x /opt/fx/nodocker/docker
+echo "master CLI 'show ssl cert':    $(echo 'show ssl cert' | socat UNIX:/run/haproxy-master.sock - | head -3 | tr '\n' '|')"
+echo "master CLI '@1 show ssl cert': $(echo '@1 show ssl cert' | socat UNIX:/run/haproxy-master.sock - | head -3 | tr '\n' '|')"
+echo "master CLI 'show ssl crt-list': $(echo 'show ssl crt-list' | socat UNIX:/run/haproxy-master.sock - | head -3 | tr '\n' '|')"
