@@ -1,0 +1,97 @@
+name: mcp-server-kubernetes http/sse a/b
+
+# Same runner, a kind cluster, and three builds of Flux159/mcp-server-kubernetes from source:
+# <old> (last release on @modelcontextprotocol/sdk 1.26), <base> (main) and <head> (a fix branch).
+# Each build is started fresh per test in Streamable HTTP mode and in SSE mode, and real MCP
+# clients (TypeScript SDK v1, Python SDK, Go SDK) send requests at the same time, the way hosts do
+# after initialize or for parallel tool calls; the "two" and "join" scenarios use two clients.
+# Recorded: requests answered / failed, whether the server process survived, and how often its
+# log shows the SDK refusing a second transport ("Already connected").
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: Flux159/mcp-server-kubernetes
+      old:
+        default: v4.1.9
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/mcp-server-kubernetes
+      head:
+        required: true
+      rounds:
+        default: "10"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.old }}
+          path: old
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: kind cluster
+        run: |
+          kind version
+          kind create cluster --wait 180s
+          kubectl get nodes
+      - name: Build
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          for side in old base head; do
+            (cd $side && bun install >/dev/null && bun run build >/dev/null)
+            echo "- $side: $(git -C $side log -1 --format='%H %s'), @modelcontextprotocol/sdk $(node -p "require('./$side/node_modules/@modelcontextprotocol/sdk/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp -r ../lab/scripts/mcp-k8s/. .
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q mcp
+          (cd go-probe && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          echo "- clients: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"), python mcp $(/tmp/pyc/bin/python -c 'import importlib.metadata as m; print(m.version("mcp"))'), $(cd go-probe && go list -m github.com/modelcontextprotocol/go-sdk)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        working-directory: h
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          echo "rounds per client: ${{ inputs.rounds }}; burst = 6 requests at once per round" >> "$GITHUB_STEP_SUMMARY"
+          ./http-ab.sh ${{ inputs.rounds }} old base head
+      - name: Server logs
+        if: always()
+        run: |
+          for f in /tmp/srv-*.log; do echo "===== $f"; grep -v '^\s*$' "$f" | grep -i -E 'error|already|unhandled|throw|exit' | sort | uniq -c | sort -rn | head -8; done

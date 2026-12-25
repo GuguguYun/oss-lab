@@ -1,0 +1,80 @@
+name: mcp-server-kubernetes ci
+
+# Copy of Flux159/mcp-server-kubernetes .github/workflows/ci.yml for any repo@ref:
+# bun install, minikube (docker driver) behind kubectl proxy, helm, the full vitest suite, build.
+# `tests` narrows vitest to some files (empty = everything, as upstream).
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/mcp-server-kubernetes
+      ref:
+        required: true
+      tests:
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - run: git log -1 --format='checked out %H %s'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install dependencies
+        run: bun install
+      - name: Set up Minikube
+        run: |
+          curl -LO https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+          sudo install minikube-linux-amd64 /usr/local/bin/minikube
+          minikube start --driver=docker
+          minikube status
+      - name: Install Helm
+        run: |
+          curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          helm version
+      - name: Start kubectl proxy
+        run: |
+          kubectl proxy --port=8080 &
+          echo "KUBECTL_PROXY_PID=$!" >> $GITHUB_ENV
+          sleep 3
+          sed -i 's|https://192.168.49.2:8443|http://localhost:8080|g' ~/.kube/config
+          grep "server:" ~/.kube/config
+      - name: Run tests
+        run: |
+          bun run test --reporter default --reporter junit --outputFile junit-results.xml ${{ inputs.tests }}
+      - name: Test summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET
+          try:
+              r = ET.parse("junit-results.xml").getroot()
+          except Exception as e:
+              print(f"no junit report: {e}"); raise SystemExit
+          t = r.attrib
+          print(f"tests {t.get('tests')}, failures {t.get('failures')}, errors {t.get('errors')}, skipped {t.get('skipped', '?')}")
+          print()
+          print("| file | tests | failures | errors | skipped |"); print("|---|---|---|---|---|")
+          for s in r.iter("testsuite"):
+              a = s.attrib
+              print(f"| {a.get('name')} | {a.get('tests')} | {a.get('failures')} | {a.get('errors')} | {a.get('skipped')} |")
+          for c in r.iter("testcase"):
+              for f in list(c.findall("failure")) + list(c.findall("error")):
+                  print(f"\nFAILED {c.attrib.get('classname')} > {c.attrib.get('name')}: {(f.attrib.get('message') or '')[:300]}")
+          PY
+      - name: Verify build works
+        run: bun run build
+      - name: Clean up kubectl proxy
+        if: always()
+        run: |
+          if [ -n "$KUBECTL_PROXY_PID" ]; then kill $KUBECTL_PROXY_PID || true; fi
+          sed -i 's|http://localhost:8080|https://192.168.49.2:8443|g' ~/.kube/config
