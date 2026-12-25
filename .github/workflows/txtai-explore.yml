@@ -1,0 +1,75 @@
+name: txtai explore
+
+# Profile agent-memory / RAG operations (index, search, single-document upsert/delete, save/load)
+# on a txtai embeddings database with a small CPU model and a BEIR corpus. Exploration only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: neuml/txtai
+      ref:
+        default: master
+      sizes:
+        default: "10000,50000"
+      model:
+        default: minishlab/potion-base-8M
+      dataset:
+        default: BeIR/trec-covid
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: txtai
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          echo "- txtai: $(git -C txtai log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q ./txtai model2vec pyarrow
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+          pip freeze | grep -i -E "^(txtai|torch|faiss|numpy|model2vec|transformers)=" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Corpus
+        run: |
+          curl -sSL -o /tmp/corpus.parquet "https://huggingface.co/datasets/${{ inputs.dataset }}/resolve/main/corpus/corpus-00000-of-00001.parquet"
+          python -I -c "
+          import json, pyarrow.parquet as pq
+          t = pq.read_table('/tmp/corpus.parquet').to_pylist()
+          with open('/tmp/corpus.jsonl', 'w') as f:
+              for r in t: f.write(json.dumps({'_id': r['_id'], 'title': r.get('title') or '', 'text': r.get('text') or ''}) + '\n')
+          print(len(t), 'docs')
+          "
+      - name: Explore
+        run: |
+          python lab/scripts/txtai/explore.py /tmp/corpus.jsonl main /tmp/txtai-explore "${{ inputs.sizes }}" "${{ inputs.model }}" | tee /tmp/explore.log
+          python -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r = json.load(open('/tmp/txtai-explore/result-main.json'))
+          print('| n | metric | value |'); print('|---|---|---|')
+          for n, row in r.items():
+              for k, v in row.items():
+                  print(f"| {n} | {k} | {json.dumps(v) if isinstance(v, dict) else round(v, 3) if isinstance(v, float) else v} |")
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: txtai-explore
+          path: /tmp/txtai-explore
