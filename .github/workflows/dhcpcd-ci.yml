@@ -19,6 +19,10 @@ on:
       macos:
         description: macOS runner (upstream uses macos-26)
         default: macos-26
+      linux_options:
+        description: also build the macOS option matrix on Ubuntu
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,6 +48,39 @@ jobs:
           -
           - -DSMALL
     runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.ref }}
+    - name: Commit
+      run: git log -1 --format='%H %s'
+    - name: Configure
+      run: CPPFLAGS="${{ matrix.cppflags }}" ./configure ${{ matrix.args }}
+    - name: Build
+      run: make
+    - name: Tests
+      run: make tests
+
+  # Not upstream: the macOS option matrix on Linux, because macos-26 runners
+  # can stay queued for hours.
+  ubuntu-options:
+    if: ${{ inputs.linux_options }}
+    strategy:
+      fail-fast: false
+      matrix:
+        args:
+          - --sanitize
+          - --disable-ipv4
+          - --disable-arp
+          - --disable-ipv4ll
+          - --disable-ipv6
+          - --disable-dhcp6
+          - --disable-privsep
+        cppflags:
+          -
+          - -DSMALL
+    runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v6
       with:
