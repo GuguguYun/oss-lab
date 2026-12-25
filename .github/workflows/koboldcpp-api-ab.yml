@@ -33,6 +33,9 @@ on:
         default: ""
       extra_args:
         default: ""
+      build_base:
+        description: also build and test upstream base from source
+        default: "true"
 
 permissions:
   contents: read
@@ -84,6 +87,7 @@ jobs:
           pip install -q jinja2 numpy
           for side in base head; do
             [ -d $side ] || continue
+            [ $side = base ] && [ "${{ inputs.build_base }}" != true ] && continue
             echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
             (cd $side && make koboldcpp_default -j$(nproc) >/tmp/build-$side.log 2>&1) || { tail -50 /tmp/build-$side.log; exit 1; }
             ls -la $side/*.so
@@ -93,7 +97,7 @@ jobs:
           # The source builds run with the runner's python3 (jinja2 installed above).
           specs=()
           for t in ${{ inputs.releases }}; do specs+=("$t=/tmp/kcpp-$t"); done
-          specs+=("base=src:$PWD/base")
+          [ "${{ inputs.build_base }}" = true ] && specs+=("base=src:$PWD/base")
           [ -d head ] && specs+=("head=src:$PWD/head")
           ONLY="${{ inputs.only }}" EXTRA_ARGS="${{ inputs.extra_args }}" bash lab/scripts/kcpp/ab.sh /tmp/model.gguf "${{ inputs.modes }}" "${specs[@]}"
       - name: Server logs (tail)
