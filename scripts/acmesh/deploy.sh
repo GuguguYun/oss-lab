@@ -33,6 +33,10 @@ acme --renew -d $d --force
 rc=$?; sleep 1; rec haproxy-master-rn $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
 acme --renew -d $d --force
 rc=$?; sleep 1; rec haproxy-master-rn2 $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
+# the daily cron job once the cert is due (NO_ARI: pebble's ARI window would move the date back out)
+sed -i "s/^Le_NextRenewTime=.*/Le_NextRenewTime='1'/" "$(dirof $d)/$d.conf"
+NO_ARI=1 acme --cron
+rc=$?; sleep 1; rec haproxy-master-cron $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
 # the same cert moved to the stats socket: later renewals must stay there
 DEPLOY_HAPROXY_STATS_SOCKET=UNIX:/run/haproxy/admin.sock acme --deploy -d $d --deploy-hook haproxy
 rc=$?; sleep 1; rec haproxy-to-socket $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
