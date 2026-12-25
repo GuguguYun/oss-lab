@@ -113,8 +113,44 @@ def write_bytes():
     return 0
 
 
+TIMERS = Counter()
+
+
+def _install_store_timers():
+    """Measure wall time spent inside the store snapshot writers (they run in worker threads)."""
+    import functools
+    import importlib
+
+    def wrap(owner, name, key, static=False):
+        orig = getattr(owner, name)
+        fn = orig.__func__ if isinstance(orig, staticmethod) else orig
+
+        @functools.wraps(fn)
+        def timed(*a, **kw):
+            t = time.perf_counter()
+            try:
+                return fn(*a, **kw)
+            finally:
+                TIMERS[key] += time.perf_counter() - t
+                TIMERS[key + "_n"] += 1
+        setattr(owner, name, staticmethod(timed) if static else timed)
+
+    for mod in ("lightrag.kg.json_kv_impl", "lightrag.kg.json_doc_status_impl"):
+        m = importlib.import_module(mod)
+        if hasattr(m, "write_json"):
+            wrap(m, "write_json", "write_json_s")
+    nx = importlib.import_module("lightrag.kg.networkx_impl")
+    wrap(nx.NetworkXStorage, "write_nx_graph", "write_graphml_s", static=True)
+    try:
+        import nano_vectordb
+        wrap(nano_vectordb.NanoVectorDB, "save", "nano_save_s")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def main():
     global DELAY
+    _install_store_timers()
     wd, mode, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
     DELAY = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
     os.makedirs(wd, exist_ok=True)
@@ -147,6 +183,7 @@ async def main():
     res["files"] = {f: os.path.getsize(os.path.join(wd, f)) for f in sorted(os.listdir(wd)) if os.path.isfile(os.path.join(wd, f))}
     res["max_inflight_llm"] = INFLIGHT["max"]
     res["stats"] = dict(STATS)
+    res["store_write_timers"] = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in TIMERS.items()}
     qs = []
     for q in ("how does the agent use the index", "what is Project3x1"):
         t = time.perf_counter()
