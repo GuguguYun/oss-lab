@@ -84,15 +84,41 @@ def tool_calls(body, done):
             "index": j,
             "id": f"call_{k:04d}",
             "type": "function",
-            "function": {"name": fn["name"], "arguments": os.environ.get("TOOL_ARGS") or json.dumps(fill(fn.get("parameters"), k))},
+            "function": {"name": fn["name"], "arguments": (os.environ.get("TOOL_ARGS") or "").replace("{k}", str(k)) or json.dumps(fill(fn.get("parameters"), k))},
         })
     return calls
+
+
+def schema_tool_reply(body, turn):
+    """beeai-style fallback: tools offered as a JSON schema in response_format
+    ({"item": anyOf[{name: const, parameters: {...}}]}); answer in content."""
+    rf = body.get("response_format") or {}
+    schema = ((rf.get("json_schema") or {}).get("schema")) or {}
+    options = (((schema.get("properties") or {}).get("item") or {}).get("anyOf")) or []
+    by_name = {}
+    for o in options:
+        name = (((o.get("properties") or {}).get("name") or {}).get("const"))
+        if name:
+            by_name[name] = (o.get("properties") or {}).get("parameters") or {}
+    if not by_name:
+        return None
+    want = os.environ.get("TOOL") if turn < ROUNDS else os.environ.get("FINAL_TOOL", "final_answer")
+    if want not in by_name:
+        want = next(iter(by_name))
+    params = fill(by_name[want], turn)
+    if turn >= ROUNDS:
+        params = {k: (f"All {turn} rounds finished." if isinstance(v, str) else v) for k, v in params.items()}
+    return {"role": "assistant", "content": json.dumps({"item": {"name": want, "parameters": params}})}, "stop"
 
 
 def reply(body):
     messages = body.get("messages") or []
     done = count_results(messages)
     turn = done // PARALLEL
+    if body.get("response_format") and not body.get("tools"):
+        r = schema_tool_reply(body, turn)
+        if r:
+            return r
     if STYLE == "bash":
         if turn < ROUNDS:
             return {"role": "assistant", "content": f"Step {turn}.\n\n```bash\n{BASH_CMD}\n```"}, "stop"
@@ -124,6 +150,9 @@ def reply(body):
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # headers and body go out in separate writes; without TCP_NODELAY the
+    # body can sit behind Nagle + the client's delayed ACK (~20-40 ms)
+    disable_nagle_algorithm = True
 
     def log_message(self, *a):
         pass
@@ -153,6 +182,13 @@ class H(BaseHTTPRequestHandler):
             entry = {"seq": next(seq), "path": self.path, "arrive": t_arrive, "done": time.time(), "bytes": n}
             LOG.write(json.dumps(entry) + "\n")
             return self._send(404, {"error": {"message": "only chat/completions"}})
+        if os.environ.get("DUMP_DIR"):
+            k = int(os.environ.get("DUMP_N", "3"))
+            os.makedirs(os.environ["DUMP_DIR"], exist_ok=True)
+            existing = len(os.listdir(os.environ["DUMP_DIR"]))
+            if existing < k:
+                with open(os.path.join(os.environ["DUMP_DIR"], f"req-{existing + 1:03d}.json"), "wb") as f:
+                    f.write(raw)
         if DELAY:
             time.sleep(DELAY)
         msg, finish = reply(body)

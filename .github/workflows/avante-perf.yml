@@ -25,6 +25,9 @@ on:
         default: "6"
       modes:
         default: "headless"
+      share_native:
+        description: "build Rust modules and deps once (main) and copy them to head (only Lua changed)"
+        default: "true"
       runner:
         default: ubuntu-24.04
 
@@ -73,6 +76,11 @@ jobs:
           for s in main head; do
             [ -d $s ] || continue
             echo "- $s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ $s = head ] && [ "${{ inputs.share_native }}" = true ]; then
+              cp main/lua/*.so head/lua/ && cp -r /tmp/deps-main /tmp/deps-head
+              echo "  (head uses main's native modules and deps)" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             (cd $s && luarocks --lua-version=5.1 --tree=/tmp/deps-$s make --only-deps --deps-mode=one avante.nvim-dev-1.rockspec >/tmp/deps-$s.log 2>&1) || { tail -40 /tmp/deps-$s.log; exit 1; }
             (cd $s && make luajit >/tmp/build-$s.log 2>&1) || { tail -60 /tmp/build-$s.log; exit 1; }
             ls $s/lua/*.so

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       packages:
-        default: "@voltagent/core ai @ai-sdk/openai zod"
+        default: "@voltagent/core ai@6 @ai-sdk/openai@3 zod@3"
       runner:
         default: ubuntu-24.04
 
@@ -38,17 +38,29 @@ jobs:
           npm install --no-audit --no-fund ${{ inputs.packages }} >/tmp/npm.log 2>&1 || { tail -40 /tmp/npm.log; exit 1; }
           node --version | tee -a "$GITHUB_STEP_SUMMARY"
           for p in ${{ inputs.packages }}; do
+            p=$(echo "$p" | sed -E 's/^(@?[^@]+)@.*/\1/')
             v=$(node -p "require('/tmp/w/node_modules/$p/package.json').version")
             g=$(npm view "$p@$v" gitHead 2>/dev/null)
             echo "- $p $v gitHead ${g:-?}" | tee -a "$GITHUB_STEP_SUMMARY"
           done
           lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Import probe
+        run: |
+          sudo apt-get install -y -qq strace >/dev/null
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 > /tmp/fake0.out 2>&1 &
+          sleep 1
+          cd /tmp/w && bash $GITHUB_WORKSPACE/lab/scripts/voltagent/importprobe.sh "@voltagent/core ai" | tee /tmp/importprobe.md
+          cat /tmp/importprobe.md >> "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
+          pkill -f fake_openai.py || true; sleep 1
           python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 --log /tmp/fake.log > /tmp/fake.out 2>&1 &
           sleep 1
           cp lab/scripts/voltagent/bench.mjs /tmp/w/bench.mjs
+          cp lab/scripts/langchainjs/importprof.mjs /tmp/w/importprof.mjs
+          (cd /tmp/w && for m in ai @voltagent/core; do node importprof.mjs $m; done) | tee /tmp/importprof.md
           cd /tmp/w && node bench.mjs 18080 /tmp/voltagent-perf.md
+          cat /tmp/importprof.md >> "$GITHUB_STEP_SUMMARY"
           cat /tmp/voltagent-perf.md >> "$GITHUB_STEP_SUMMARY"
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json
@@ -65,4 +77,6 @@ jobs:
           name: voltagent-perf
           path: |
             /tmp/voltagent-perf.md
+            /tmp/importprobe.md
+            /tmp/importprof.md
             /tmp/fake.log
