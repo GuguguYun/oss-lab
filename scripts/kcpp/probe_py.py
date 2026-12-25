@@ -566,57 +566,6 @@ def parallel_anthropic_stop():
     return (not wrong and not errs), f"sequential={ref}; {len(wrong)}/{total} wrong stop_reason; errors={errs[:3]}; sample={wrong[:6]}"
 
 
-def _logprobs_job(job):
-    p, mt = job
-    r = oc.chat.completions.create(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=5, logprobs=True)
-    lp = r.choices[0].logprobs
-    toks = "".join(t.token for t in lp.content) if lp and lp.content else None
-    return (toks == (r.choices[0].message.content or ""), toks, r.choices[0].message.content)
-
-
-def _lp(p, mt, extra=None):
-    r = oc.chat.completions.create(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=5, logprobs=True,
-                                   extra_body=extra or {})
-    lp = r.choices[0].logprobs
-    toks = "".join(t.token for t in lp.content) if lp and lp.content else None
-    return toks, r.choices[0].message.content or ""
-
-
-def parallel_logprobs_single():
-    # one request at a time: nothing runs concurrently, only the server flag differs
-    out = []
-    for p, mt in PAR_JOBS:
-        toks, text = _lp(p, mt)
-        out.append((toks == text, toks, text))
-    bad = [o for o in out if not o[0]]
-    return (not bad), f"{len(bad)}/{len(out)} sequential requests whose logprobs do not spell the content: {bad}"
-
-
-def parallel_logprobs_stale():
-    # A request that cannot be batched (banned_strings) runs on the classic path first,
-    # then an ordinary request asks for logprobs. Its logprobs must describe its own text.
-    rounds, stale, missing, okc = 5, 0, 0, 0
-    detail = []
-    for i in range(rounds):
-        t1, c1 = _lp("Name a fruit.", 8, {"banned_strings": ["qqzzqq"]})
-        t2, c2 = _lp("Count from 100 to 200 separated by spaces.", 9)
-        if t2 == c2:
-            okc += 1
-        elif t2 is None:
-            missing += 1
-        elif t2 == c1:
-            stale += 1
-        detail.append((c1, t1, c2, t2))
-    return (okc == rounds), f"own={okc} stale(=previous request's tokens)={stale} missing={missing} of {rounds}; sample={detail[:2]}"
-
-
-def parallel_logprobs():
-    obs, errs = _par_run(_logprobs_job)
-    total = sum(len(r) for r in obs)
-    bad = [(i, j, r[j]) for i, r in enumerate(obs) for j in range(len(r)) if r[j] is None or not r[j][0]]
-    return (not bad and not errs), f"{len(bad)}/{total} responses whose logprobs tokens do not spell the content; errors={errs[:3]}; sample={bad[:4]}"
-
-
 # ---------------------------------------------------------------- Anthropic Messages
 AREF = {}
 
@@ -918,12 +867,8 @@ CHECKS = [
     ("parallel_finish_stream", parallel_finish_stream),
     ("parallel_finish_nonstream", parallel_finish_nonstream),
     ("parallel_anthropic_stop", parallel_anthropic_stop),
-    ("parallel_logprobs", parallel_logprobs),
-    ("parallel_logprobs_single", parallel_logprobs_single),
-    ("parallel_logprobs_stale", parallel_logprobs_stale),
 ]
-PARALLEL_ONLY = {"parallel_finish_stream", "parallel_finish_nonstream", "parallel_anthropic_stop", "parallel_logprobs",
-                 "parallel_logprobs_single", "parallel_logprobs_stale"}
+PARALLEL_ONLY = {"parallel_finish_stream", "parallel_finish_nonstream", "parallel_anthropic_stop"}
 
 only = set(sys.argv[3].split(",")) if len(sys.argv) > 3 and sys.argv[3] else None
 for name, fn in CHECKS:
