@@ -40,13 +40,14 @@ if micro:
 sim = rows("sim.txt")
 if sim:
     print("\n### Fake crawler + fake clock (requeues, fairness_timeout crossed)\n")
-    print("| URLs | mode | ref | crawl_url calls | requeued | wall s | sequence sha | same as " + base + " |")
-    print("|---|---|---|---|---|---|---|---|")
+    print("| URLs | mode | ref | crawl_url calls | requeued | results (succeeded, distinct) | wall s | sequence sha | same as " + base + " |")
+    print("|---|---|---|---|---|---|---|---|---|")
     for l, r in sim:
         mode = "stream" if r["stream"] else "list"
         same = filecmp.cmp(os.path.join(res, f"sim-{l}-{r['n']}-{mode}.txt"),
                            os.path.join(res, f"sim-{base}-{r['n']}-{mode}.txt"), shallow=False)
-        print(f"| {r['n']} | {mode} | {l} | {r['crawl_url_calls']} | {r['requeued']} | {r['wall_s']:.2f} | "
+        print(f"| {r['n']} | {mode} | {l} | {r['crawl_url_calls']} | {r['requeued']} | "
+              f"{r.get('results')} ({r.get('succeeded')}, {r.get('distinct_succeeded')}) | {r['wall_s']:.2f} | "
               f"{r['seq_sha']} | {'yes' if same else '**NO**'} |")
 
 p = os.path.join(res, "ab.jsonl")
