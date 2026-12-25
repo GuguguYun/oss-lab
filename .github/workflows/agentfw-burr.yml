@@ -1,0 +1,90 @@
+name: agentfw-burr
+# Burr chat-with-tools loop against the offline fake OpenAI server:
+# base (apache/burr) vs head (a fork branch) on the same runner, alternating;
+# plus a copy of Burr's own test job on head.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        default: "apache/burr@main"
+      head:
+        default: "GuguguYun/burr@perf/append-shallow-copy"
+      rounds:
+        default: "200"
+      reps:
+        default: "3"
+      runner:
+        default: "ubuntu-24.04"
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    env:
+      ROUNDS: ${{ inputs.rounds }}
+      TOOL_BYTES: "2000"
+      TOOL: lookup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install base and head
+        run: |
+          set -eux
+          pip install -q uv
+          for side in base head; do
+            spec=${{ inputs.base }}; [ $side = head ] && spec=${{ inputs.head }}
+            repo=${spec%@*}; ref=${spec#*@}
+            git clone -q https://github.com/$repo.git /tmp/src-$side
+            git -C /tmp/src-$side checkout -q "$ref"
+            echo "CHECKOUT $side $repo $(git -C /tmp/src-$side rev-parse HEAD)"
+            echo "${side}_commit=$repo@$(git -C /tmp/src-$side rev-parse HEAD)" >> $GITHUB_ENV
+            uv venv -q /tmp/venv-$side --python "$(which python)"
+            uv pip install -q --python /tmp/venv-$side/bin/python "/tmp/src-$side[tracking-client]" openai
+          done
+      - name: rounds, alternating base / head
+        run: |
+          S=$GITHUB_WORKSPACE/scripts/agentfw
+          cd /tmp
+          echo "# burr chat loop, ROUNDS=$ROUNDS (2 actions per round), tool result $TOOL_BYTES bytes" >> $GITHUB_STEP_SUMMARY
+          echo "base ${base_commit}, head ${head_commit}, runner ${{ inputs.runner }}" >> $GITHUB_STEP_SUMMARY
+          for mode in plain tracker persister; do
+            for rep in $(seq 1 ${{ inputs.reps }}); do
+              for side in base head; do
+                rm -rf /tmp/burr-track /tmp/burr-bench.db
+                BURR_MODE=$mode bash $S/run_loop.sh burr-$mode-$side-$rep 1 -- /tmp/venv-$side/bin/python $S/bench_burr.py > /tmp/out-$mode-$side-$rep.md 2>&1
+                grep -E 'done in|State.append|rep 1' /tmp/out-$mode-$side-$rep.md | sed "s/^/[$mode $side $rep] /"
+                [ $mode = tracker ] && du -sb /tmp/burr-track | sed "s/^/[$mode $side $rep] tracker bytes /"
+                [ $mode = persister ] && ls -l /tmp/burr-bench.db | awk '{print "['$mode' '$side' '$rep'] sqlite bytes " $5}'
+              done
+            done
+          done | tee /tmp/ab.txt
+          for mode in plain tracker persister; do
+            for side in base head; do
+              python3 $S/gaps.py burr-$mode-$side $(ls /tmp/req-burr-$mode-$side-*-1.jsonl) >> $GITHUB_STEP_SUMMARY
+            done
+          done
+          { echo '```'; cat /tmp/ab.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: burr-ab
+          path: |
+            /tmp/req-*.jsonl
+            /tmp/gaps-*.json
+            /tmp/ab.txt
+            /tmp/out-*.md
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Burr test job (copy of .github/workflows/python-package.yml "test") on head
+        run: |
+          set -eux
+          sudo apt-get install -y --no-install-recommends graphviz
+          spec=${{ inputs.head }}; repo=${spec%@*}; ref=${spec#*@}
+          git clone -q https://github.com/$repo.git src && cd src && git checkout -q "$ref"
+          echo "CHECKOUT head $repo $(git rev-parse HEAD)"
+          python -m pip install -q -e ".[tests,tracking-client,tracking-server,graphviz,mcp]"
+          python -m pytest tests --ignore=tests/integrations/persisters --ignore=tests/integrations/test_bip0042_bedrock.py -q -p no:cacheprovider 2>&1 | tail -n 15
+          pip install -q pre-commit && pre-commit run --all-files --show-diff-on-failure 2>&1 | tail -n 20
