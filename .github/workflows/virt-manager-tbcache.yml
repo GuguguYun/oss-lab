@@ -1,0 +1,62 @@
+name: virt-manager tcg tb-cache
+
+# x86_64 guest under TCG (no KVM) on an x86_64 and an aarch64 runner; the
+# domain XML comes from virt-install --features tcg.tb-cache=N from <ref>;
+# time from virsh start to the serial console login prompt, rounds interleaved.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: GuguguYun/virt-manager
+      ref:
+        required: true
+      sizes:
+        description: tb-cache sizes in MiB, 0 = option not given (QEMU default)
+        default: "0 32 2048"
+      rounds:
+        default: "3"
+      image:
+        default: https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2
+      runners:
+        default: '["ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+jobs:
+  tcg:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: ref
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            libvirt-daemon-system libvirt-clients qemu-system-x86 qemu-utils \
+            python3-libvirt python3-gi gir1.2-libosinfo-1.0 osinfo-db python3-requests python3-libxml2 \
+            python3-pexpect >/dev/null
+          sudo systemctl start libvirtd || true
+          mkdir -p /tmp/img && curl -fsSL -o /tmp/img/cloud.qcow2 "${{ inputs.image }}"
+          { git -C ref log -1 --format='ref %H %s'; echo "image ${{ inputs.image }}"; uname -m; nproc; free -g | head -2; qemu-system-x86_64 --version | head -1; virsh --version; } | tee info.txt
+      - name: Boot timings
+        run: |
+          sudo scripts/virt/tbcache.sh $PWD/ref /tmp/img/cloud.qcow2 "${{ inputs.sizes }}" ${{ inputs.rounds }} $PWD/out
+          sudo chown -R $(id -u) out
+          { echo "### ${{ matrix.runner }}"; echo '```'; cat info.txt out/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tcg-${{ matrix.runner }}
+          path: out/
