@@ -5,14 +5,12 @@
 . "$(dirname "$0")/ab-lib.sh"
 
 head -c $((128*1024*1024)) linux.tar > sub.tar
-head -c $((64*1024*1024)) linux.tar > sub64.tar
 mkdir -p tree && rm -rf tree/fs && cp -r linux/fs tree/fs
 echo "inputs: sub.tar $(stat -c %s sub.tar) bytes; tree/fs $(find tree/fs -type f | wc -l) files $(du -sb tree/fs | cut -f1) bytes; $(nproc) cpus"
 
-PREP_RM='rm -f out-@SIDE@.lz out-@SIDE@.tar.lz; cat sub.tar > /dev/null'
+PREP_RM='rm -f out-@SIDE@.lz; cat sub.tar > /dev/null'
 case_add "compress 128 MiB file -> .lz (level 6)" "$PREP_RM" '@BIN@ compress -y -q sub.tar out-@SIDE@.lz'
-case_add "compress linux/fs tree -> .tar.lz"     "$PREP_RM" '@BIN@ compress -y -q tree/fs out-@SIDE@.tar.lz'
-case_add "compress 64 MiB file -> .lz (level 9)" "$PREP_RM" '@BIN@ compress -y -q --level 9 sub64.tar out-@SIDE@.lz'
+case_add "compress linux/fs tree -> .tar.lz"     'rm -f out-@SIDE@.tar.lz' '@BIN@ compress -y -q tree/fs out-@SIDE@.tar.lz'
 # decompression is not changed: control case
 "$BASE_BIN" compress -y -q sub.tar ref-base.lz
 case_add "decompress base .lz (control)" 'rm -rf dec-@SIDE@; mkdir dec-@SIDE@' '@BIN@ decompress -y -q ref-base.lz -d dec-@SIDE@' 
@@ -43,5 +41,5 @@ for side in base head; do
   rm -rf td-$side; mkdir td-$side
   bin=BASE_BIN; [ $side = head ] && bin=HEAD_BIN
   "${!bin}" decompress -y -q out-$side.tar.lz -d td-$side
-  diff -r tree/fs td-$side/fs >/dev/null 2>&1 || diff -r tree/fs td-$side/out-$side/fs >/dev/null && echo "$side tree round trip: same" || echo "$side tree round trip: DIFFERENT ($(ls td-$side))"
+  diff -r tree/fs td-$side/fs >/dev/null && echo "$side tree round trip: same" || echo "$side tree round trip: DIFFERENT ($(ls td-$side))"
 done
