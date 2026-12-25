@@ -1,0 +1,55 @@
+name: acme.sh deploy hooks against real targets
+
+# haproxy hot update (stats socket and master CLI), OpenBao KV v2 / v1,
+# an nginx container (docker CLI and the docker socket), ssh to localhost:
+# after each deploy and renew, the certificate the target really serves or
+# stores is compared with acme.sh's.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        default: 'acmesh-official/acme.sh@3.1.8'
+      new:
+        default: 'acmesh-official/acme.sh@dev'
+      runner:
+        default: 'ubuntu-24.04'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pebble
+        run: scripts/acmesh/env.sh pebble | tee env.txt
+      - name: Targets
+        run: scripts/acmesh/deployenv.sh | tee -a env.txt
+      - name: Sources
+        run: |
+          o='${{ inputs.old }}'; n='${{ inputs.new }}'
+          scripts/acmesh/env.sh src "${o%@*}" "${o#*@}" /opt/src-old | tee -a env.txt
+          scripts/acmesh/env.sh src "${n%@*}" "${n#*@}" /opt/src-new | tee -a env.txt
+      - name: Scenarios
+        run: |
+          scripts/acmesh/deploy.sh old /opt/src-old out/old
+          scripts/acmesh/deploy.sh new /opt/src-new out/new
+      - name: Summary
+        if: always()
+        run: |
+          { echo "### deploy hooks"; echo '```'; cat env.txt; echo; cat out/*/summary.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cp /opt/pebble/pebble.log out/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deploy
+          path: |
+            out/
+            env.txt
