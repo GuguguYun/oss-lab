@@ -47,10 +47,13 @@ jobs:
       - name: Import probe
         run: |
           sudo apt-get install -y -qq strace >/dev/null
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 > /tmp/fake0.out 2>&1 &
+          sleep 1
           cd /tmp/w && bash $GITHUB_WORKSPACE/lab/scripts/voltagent/importprobe.sh "@voltagent/core ai" | tee /tmp/importprobe.md
           cat /tmp/importprobe.md >> "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
+          pkill -f fake_openai.py || true; sleep 1
           python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 --log /tmp/fake.log > /tmp/fake.out 2>&1 &
           sleep 1
           cp lab/scripts/voltagent/bench.mjs /tmp/w/bench.mjs
