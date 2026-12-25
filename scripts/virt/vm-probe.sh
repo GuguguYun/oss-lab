@@ -143,6 +143,12 @@ scen() {
   step plain-edit-boot $VX vmA --edit --boot network,hd
   dump 24-plain-edited vmA
   step plain-edit-boot-cdrom $VX vmA --edit --boot cdrom,hd
+  # long form of the same option, on a VM that uses per-device order again
+  step reorder-disk $VX vmA --edit target=vda --disk boot.order=1
+  step long-form-boot $VX vmA --edit --boot boot0.dev=network,boot1.dev=hd
+  dump 25-long-form vmA
+  step long-form-start virsh start vmA
+  sleep 2; virsh destroy vmA >/dev/null 2>&1
   # secure boot toggles (new --boot secure-boot= in main; base will reject the option)
   step sb-install $VI --name vmE --memory 512 --disk none --boot uefi --osinfo linux2022 --graphics vnc --noautoconsole --wait 0 --tpm none
   sleep 2; step sb-destroy virsh destroy vmE
