@@ -1,6 +1,7 @@
 #!/bin/bash
 # mixca.sh start | <label> <acme.sh src> <outdir>
-# start: a second pebble (ACME on :14001, management on :15001) next to the
+# start: a second pebble (ACME on :14001 as 127.0.0.1, so that acme.sh keeps
+#   its account apart: the CA dir name has no port; management on :15001) next to the
 #   one env.sh started, sharing its DNS and validation ports.
 # run: certs from both CAs in one home, interleaved by name; --renew-all
 #   --force and --cron must keep every cert on its own CA; directory GETs
@@ -20,7 +21,7 @@ label=$1 src=$2 out=$3
 mkdir -p "$out"; home=$(mktemp -d /tmp/le.XXXXXX); log=$out/log.txt sum=$out/summary.txt
 export HTTPS_INSECURE=1
 acme() { timeout 900 bash "$src/acme.sh" --home "$home" --config-home "$home" "$@" >>"$log" 2>&1; }
-CA1=https://localhost:14000/dir CA2=https://localhost:14001/dir
+CA1=https://localhost:14000/dir CA2=https://127.0.0.1:14001/dir
 acme --set-default-ca --server $CA1
 acme --register-account -m acme@example.test --server $CA1
 acme --register-account -m acme@example.test --server $CA2
