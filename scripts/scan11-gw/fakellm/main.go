@@ -267,6 +267,11 @@ func main() {
 				return
 			}
 			writeJSON(w, map[string]string{"status": "ok"})
+		case p == "/v1/traces" || p == "/v1/metrics" || p == "/v1/logs":
+			// OTLP/HTTP sink: an empty protobuf Export*ServiceResponse
+			io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			w.WriteHeader(200)
 		case strings.HasSuffix(p, "/models"):
 			ids := []string{"fake-model", "gpt-4o-mini", "gpt-4o", "gpt-3.5-turbo", "text-embedding-3-small"}
 			data := []any{}
