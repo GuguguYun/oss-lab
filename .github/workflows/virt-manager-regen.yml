@@ -44,12 +44,12 @@ jobs:
           pytest -p no:cacheprovider -q -rfE -k "${{ inputs.k }}" --regenerate-output tests/test_cli.py 2>&1 | tail -40
           git status --porcelain
           mkdir -p regen-out
-          git status --porcelain | awk '{print $2}' | while read f; do mkdir -p regen-out/$(dirname $f); cp $f ../regen/$f; done
+          git status --porcelain -- tests virtinst | awk '{print $2}' | while read f; do mkdir -p regen-out/$(dirname $f); cp $f regen-out/$f; echo "== $f"; cat $f; done
           {
             echo '```'
             git log -1 --format='%H %s'
             git status --porcelain
-            git status --porcelain | awk '{print $2}' | while read f; do echo "== $f"; cat $f; done
+            git status --porcelain -- tests virtinst | awk '{print $2}' | while read f; do echo "== $f"; cat $f; done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
