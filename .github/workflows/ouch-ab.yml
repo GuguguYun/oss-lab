@@ -1,0 +1,89 @@
+name: ouch a/b
+
+# Same runner: build ouch from a base ref and a head ref, then time the chosen operations in
+# alternating rounds (base, head, head, base, ...) and check that both sides produce the same
+# bytes. The script decides what to measure; results in the job summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: ouch-org/ouch
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/ouch
+      head:
+        required: true
+      script:
+        default: ab.sh
+      rounds:
+        default: "5"
+      linux:
+        default: "6.12"
+      runners:
+        default: '["ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pigz zstd lz4 xz-utils lzip plzip bzip2 lbzip2 p7zip-full zip unzip strace time >/dev/null
+          command -v rustup || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+      - name: Build both
+        run: |
+          export PATH=$HOME/.cargo/bin:$PATH
+          for side in base head; do
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $side && cargo build --release --locked 2>&1 | tail -2)
+            cp $side/target/release/ouch /tmp/ouch-$side
+          done
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Data
+        run: |
+          W=/mnt/w
+          sudo mkdir -p $W && sudo chown $USER $W || { W=$HOME/w; mkdir -p $W; }
+          avail=$(df --output=avail -k $W | tail -1)
+          [ "$avail" -gt 20000000 ] || { W=$HOME/w; mkdir -p $W; }
+          echo "W=$W" >> "$GITHUB_ENV"
+          cd $W
+          v=${{ inputs.linux }}
+          curl -sSfL -o linux.tar.xz https://cdn.kernel.org/pub/linux/kernel/v${v%%.*}.x/linux-$v.tar.xz
+          xz -dc -T0 linux.tar.xz > linux.tar
+          tar -xf linux.tar && mv linux-$v linux
+          rm linux.tar.xz
+      - name: A/B
+        run: |
+          {
+            echo '```'
+            bash lab/scripts/ouch/${{ inputs.script }} /tmp/ouch-base /tmp/ouch-head "$W" ${{ inputs.rounds }} 2>&1
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
