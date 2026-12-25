@@ -14,7 +14,7 @@ on:
       base:
         default: master
       tests:
-        default: "testscoring testembeddings testgraph testdatabase"
+        default: "testscoring.testkeyword testscoring.testhybrid testscoring.testsparse testembeddings testgraph testdatabase.testrdbms testdatabase.testsqlite testdatabase.testduckdb testdatabase.testclient testdatabase.testencoder testdatabase.testsql testdatabase.testcustom testdatabase.testdatabase"
       files:
         default: "src/python/txtai/scoring/tfidf.py test/python/testscoring/testkeyword.py"
 
@@ -54,7 +54,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q libportaudio2 libsndfile1 wget >/dev/null
           pip install -q -U wheel
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q "./txtai[dev,ann,database,graph,scoring]" sentence-transformers model2vec onnxruntime staticvectors scikit-learn scipy
+          pip install -q "./txtai[dev,ann,database,graph,scoring]" sentence-transformers model2vec onnxruntime staticvectors scikit-learn scipy skops
           cd txtai && make data >/dev/null
       - name: Tests with coverage
         env:
@@ -65,7 +65,7 @@ jobs:
           export PYTHONPATH=./src/python:./test/python PYTHONWARNINGS=ignore TOKENIZERS_PARALLELISM=false
           status=0
           for t in ${{ inputs.tests }}; do
-            coverage run -p -m unittest discover -v -k $t -s ./test/python > /tmp/test-$t.log 2>&1 || status=1
+            coverage run -p -m unittest -v $t > /tmp/test-$t.log 2>&1 || status=1
             echo "- $t: $(grep -E '^(Ran|OK|FAILED)' /tmp/test-$t.log | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
             grep -E '^(FAIL|ERROR):' /tmp/test-$t.log | sort | sed 's/^/  - /' | tee -a "$GITHUB_STEP_SUMMARY" || true
           done
