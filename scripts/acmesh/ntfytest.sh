@@ -7,9 +7,11 @@
 set -u
 if [ "$1" = setup ]; then
   set -e
-  docker run -d --name ntfy -p 127.0.0.1:8080:80 -e NTFY_AUTH_FILE=/var/lib/ntfy/auth.db \
+  mkdir -p /tmp/ntfy-lib && chmod 777 /tmp/ntfy-lib
+  docker run -d --name ntfy -v /tmp/ntfy-lib:/var/lib/ntfy -p 127.0.0.1:8080:80 -e NTFY_AUTH_FILE=/var/lib/ntfy/auth.db \
     -e NTFY_AUTH_DEFAULT_ACCESS=deny-all -e NTFY_BASE_URL=http://127.0.0.1:8080 binwiederhier/ntfy:latest serve >/dev/null
   for i in $(seq 30); do curl -sf http://127.0.0.1:8080/v1/health >/dev/null && break; sleep 1; done
+  curl -sf http://127.0.0.1:8080/v1/health >/dev/null || { docker logs ntfy 2>&1 | tail -20; exit 1; }
   docker exec -e NTFY_PASSWORD=acmepw ntfy ntfy user add --role=admin acme >/dev/null
   docker exec ntfy ntfy access everyone 'open*' rw >/dev/null
   tok=$(docker exec ntfy ntfy token add acme 2>&1 | grep -o 'tk_[A-Za-z0-9]*' | head -1)
