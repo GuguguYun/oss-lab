@@ -28,8 +28,16 @@ d=hm$label.example.test; issue $d
 DEPLOY_HAPROXY_PEM_PATH=/etc/haproxy/certs DEPLOY_HAPROXY_HOT_UPDATE=yes DEPLOY_HAPROXY_MASTER_CLI=UNIX:/run/haproxy-master.sock \
   acme --deploy -d $d --deploy-hook haproxy
 rc=$?; sleep 1; rec haproxy-master $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)")"
+via() { tail -n 40 "$log" | grep -o -E 'over HAProxy (master CLI|stats socket)' | tail -1 | sed 's/over HAProxy //;s/ /-/'; }
 acme --renew -d $d --force
-rc=$?; sleep 1; rec haproxy-master-rn $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)")"
+rc=$?; sleep 1; rec haproxy-master-rn $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
+acme --renew -d $d --force
+rc=$?; sleep 1; rec haproxy-master-rn2 $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
+# the same cert moved to the stats socket: later renewals must stay there
+DEPLOY_HAPROXY_STATS_SOCKET=UNIX:/run/haproxy/admin.sock acme --deploy -d $d --deploy-hook haproxy
+rc=$?; sleep 1; rec haproxy-to-socket $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
+acme --renew -d $d --force
+rc=$?; sleep 1; rec haproxy-socket-rn $rc "$(same "$(ser $d)" "$(served 127.0.0.1:8443 $d)") via=$(via)"
 
 # OpenBao / Vault KV v2 and v1
 vget() { curl -sf -H 'X-Vault-Token: root' "http://127.0.0.1:8200/v1/$1" | python3 -c 'import json,sys; j=json.load(sys.stdin)["data"]; j=j.get("data",j); print(j["value"])' 2>/dev/null; }

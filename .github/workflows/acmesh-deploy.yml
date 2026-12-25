@@ -8,12 +8,11 @@ name: acme.sh deploy hooks against real targets
 on:
   workflow_dispatch:
     inputs:
-      old:
-        default: 'acmesh-official/acme.sh@3.1.8'
-      new:
-        default: 'acmesh-official/acme.sh@dev'
-      runner:
-        default: 'ubuntu-24.04'
+      vers:
+        description: 'space separated label=owner/repo@ref'
+        default: 'old=acmesh-official/acme.sh@3.1.8 new=acmesh-official/acme.sh@dev'
+      runners:
+        default: '["ubuntu-24.04"]'
 
 permissions:
   contents: read
@@ -24,8 +23,13 @@ defaults:
 
 jobs:
   deploy:
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+    name: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
       - name: Pebble
@@ -34,13 +38,12 @@ jobs:
         run: scripts/acmesh/deployenv.sh | tee -a env.txt
       - name: Sources
         run: |
-          o='${{ inputs.old }}'; n='${{ inputs.new }}'
-          scripts/acmesh/env.sh src "${o%@*}" "${o#*@}" /opt/src-old | tee -a env.txt
-          scripts/acmesh/env.sh src "${n%@*}" "${n#*@}" /opt/src-new | tee -a env.txt
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; r=${v#*=}
+            echo -n "$l: "; scripts/acmesh/env.sh src "${r%@*}" "${r#*@}" "/opt/src-$l" | tee -a env.txt
+          done
       - name: Scenarios
         run: |
-          scripts/acmesh/deploy.sh old /opt/src-old out/old
-          scripts/acmesh/deploy.sh new /opt/src-new out/new
+          for v in ${{ inputs.vers }}; do l=${v%%=*}; scripts/acmesh/deploy.sh "$l" "/opt/src-$l" "out/$l"; done
       - name: Summary
         if: always()
         run: |
@@ -49,7 +52,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: deploy
+          name: deploy-${{ matrix.runner }}
           path: |
             out/
             env.txt
