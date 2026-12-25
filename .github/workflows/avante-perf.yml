@@ -99,6 +99,8 @@ jobs:
               export XDG_STATE_HOME=/tmp/state-$s-$mode XDG_DATA_HOME=/tmp/data-$s-$mode XDG_CACHE_HOME=/tmp/cache-$s-$mode
               if [ $mode = tui ]; then
                 timeout 1500 script -qec "stty cols 200 rows 60; nvim -u $PWD/lab/scripts/avante/perf_init.lua" /dev/null > /dev/null 2>/tmp/out/$s-$mode.err || echo "exit $?"
+              elif [ $mode = nofold ]; then
+                PERF_NOFOLD=1 timeout 1500 nvim --headless -u lab/scripts/avante/perf_init.lua 2>/tmp/out/$s-$mode.err || echo "exit $?"
               else
                 timeout 1500 nvim --headless -u lab/scripts/avante/perf_init.lua 2>/tmp/out/$s-$mode.err || echo "exit $?"
               fi
