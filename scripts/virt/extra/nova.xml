@@ -1,0 +1,52 @@
+<domain type="test">
+  <name>instance-0000002a</name>
+  <metadata>
+    <nova:instance xmlns:nova="http://openstack.org/xmlns/libvirt/nova/1.1">
+      <nova:package version="29.0.1"/>
+      <nova:name>web-1</nova:name>
+      <nova:creationTime>2026-12-01 10:00:00</nova:creationTime>
+      <nova:flavor name="m1.small">
+        <nova:memory>1024</nova:memory>
+        <nova:disk>20</nova:disk>
+      </nova:flavor>
+      <nova:owner>
+        <nova:user uuid="3f1c">admin</nova:user>
+        <nova:project uuid="9a2b">demo</nova:project>
+      </nova:owner>
+      <nova:root type="image" uuid="c0ffee"/>
+    </nova:instance>
+  </metadata>
+  <memory>1048576</memory>
+  <currentMemory>1048576</currentMemory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch="x86_64" machine="pc">hvm</type>
+    <boot dev="hd"/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="qcow2"/>
+      <source file="/var/lib/libvirt/images/a.qcow2"/>
+      <target dev="vda" bus="virtio"/>
+    </disk>
+    <disk type="file" device="cdrom">
+      <driver name="qemu" type="raw"/>
+      <target dev="sda" bus="sata"/>
+      <readonly/>
+    </disk>
+    <interface type="network">
+      <source network="default"/>
+      <model type="virtio"/>
+    </interface>
+    <console type="pty"/>
+    <graphics type="vnc" port="-1"/>
+    <video>
+      <model type="virtio"/>
+    </video>
+  </devices>
+</domain>

@@ -18,8 +18,8 @@ on:
       base:
         default: v5.1.0
       jobs:
-        description: which jobs (suite kvm)
-        default: 'suite kvm'
+        description: which jobs (suite kvm xmldiff)
+        default: 'suite kvm xmldiff'
       runners:
         default: '["ubuntu-24.04","ubuntu-22.04"]'
 
@@ -81,6 +81,61 @@ jobs:
           path: |
             junit.xml
             pytest-tail.txt
+
+  xmldiff:
+    if: contains(inputs.jobs, 'xmldiff')
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    name: xmldiff libxml2 vs etree
+    steps:
+      - name: Install base RPM packages
+        run: |
+          dnf install -y git-core rpm-build dnf-plugins-core glibc-langpack-en \
+            python3-pytest acl gettext gobject-introspection python3-devel python3-docutils meson diffutils
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: src
+      - name: Build RPM and install deps
+        working-directory: src
+        run: |
+          git config --global --add safe.directory $PWD
+          git log -1 --format='checked out %H %s'
+          meson setup build -Dupdate-icon-cache=false -Dcompile-schemas=false -Dtests=disabled
+          meson dist -C build
+          rpmbuild -tb build/meson-dist/virt-manager*.tar.xz
+          dnf install -y ~/rpmbuild/RPMS/noarch/virt-install*.rpm ~/rpmbuild/RPMS/noarch/virt-manager-common*.rpm
+      - name: Differential run
+        run: |
+          set +e
+          for be in libxml2 etree; do
+            VIRTINST_XML_BACKEND=$be python3 scripts/virt/xml-diff.py $PWD/src $PWD/xd/$be $PWD/src/tests/data $PWD/scripts/virt/extra 2>&1 | tail -3 | tee -a xd-summary.txt
+          done
+          diff -r xd/libxml2 xd/etree > xd/diff.txt
+          grep -l "^rc: EXC" -r xd/etree | sort > xd/etree-exc.txt
+          grep -l "^rc: EXC" -r xd/libxml2 | sort > xd/libxml2-exc.txt
+          {
+            echo "### xmldiff"
+            echo '```'
+            git -C src log -1 --format='%H %s'
+            cat xd-summary.txt
+            echo "differing result files: $(grep -c '^diff ' xd/diff.txt)"
+            echo "etree-only exceptions: $(comm -23 <(sed 's#xd/etree/##' xd/etree-exc.txt) <(sed 's#xd/libxml2/##' xd/libxml2-exc.txt) | wc -l)"
+            comm -23 <(sed 's#xd/etree/##' xd/etree-exc.txt) <(sed 's#xd/libxml2/##' xd/libxml2-exc.txt) | head -40
+            echo "-- per op differing count"
+            grep '^diff ' xd/diff.txt | sed -E 's#.*/([0-9]+)\.txt$#\1#' | sort | uniq -c | sort -rn | head -50
+            echo "-- per file differing count"
+            grep '^diff ' xd/diff.txt | awk '{print $3}' | awk -F/ '{print $3}' | sort | uniq -c | sort -rn | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xmldiff
+          path: xd/
 
   kvm:
     if: contains(inputs.jobs, 'kvm')

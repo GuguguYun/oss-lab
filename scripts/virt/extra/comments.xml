@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- hand written domain -->
+<domain type="test">
+  <name>comments</name>
+  <!-- memory sizing -->
+  <memory>1048576</memory>
+  <currentMemory>1048576</currentMemory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch="x86_64" machine="pc">hvm</type>
+    <boot dev="hd"/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <devices>
+    <!-- system disk -->
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type="file" device="disk">
+      <source file="/var/lib/libvirt/images/a.qcow2"/>
+      <target dev="vda" bus="virtio"/>
+    </disk>
+    <!-- net -->
+    <interface type="network">
+      <source network="default"/>
+    </interface>
+  </devices>
+</domain>

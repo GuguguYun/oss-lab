@@ -1,0 +1,46 @@
+<domain type="test">
+  <name>cockpit</name>
+  <metadata>
+    <libosinfo:libosinfo xmlns:libosinfo="http://libosinfo.org/xmlns/libvirt/domain/1.0">
+      <libosinfo:os id="http://fedoraproject.org/fedora/40"/>
+    </libosinfo:libosinfo>
+    <cockpit_machines:data xmlns:cockpit_machines="https://github.com/cockpit-project/cockpit-machines">
+      <cockpit_machines:has_install_phase>false</cockpit_machines:has_install_phase>
+      <cockpit_machines:install_source_type>file</cockpit_machines:install_source_type>
+      <cockpit_machines:os_variant>fedora40</cockpit_machines:os_variant>
+    </cockpit_machines:data>
+  </metadata>
+  <memory>1048576</memory>
+  <currentMemory>1048576</currentMemory>
+  <vcpu>2</vcpu>
+  <os>
+    <type arch="x86_64" machine="pc">hvm</type>
+    <boot dev="hd"/>
+  </os>
+  <features>
+    <acpi/>
+    <apic/>
+  </features>
+  <devices>
+    <emulator>/usr/bin/qemu-system-x86_64</emulator>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="qcow2"/>
+      <source file="/var/lib/libvirt/images/a.qcow2"/>
+      <target dev="vda" bus="virtio"/>
+    </disk>
+    <disk type="file" device="cdrom">
+      <driver name="qemu" type="raw"/>
+      <target dev="sda" bus="sata"/>
+      <readonly/>
+    </disk>
+    <interface type="network">
+      <source network="default"/>
+      <model type="virtio"/>
+    </interface>
+    <console type="pty"/>
+    <graphics type="vnc" port="-1"/>
+    <video>
+      <model type="virtio"/>
+    </video>
+  </devices>
+</domain>
