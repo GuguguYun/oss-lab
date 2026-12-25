@@ -17,6 +17,11 @@ on:
         default: main
       base:
         default: v5.1.0
+      fixrepo:
+        default: GuguguYun/virt-manager
+      fix:
+        description: optional third checkout (fixrepo@fix), empty to skip
+        default: ""
       jobs:
         description: which jobs (suite kvm xmldiff)
         default: 'suite kvm xmldiff'
@@ -158,28 +163,41 @@ jobs:
           repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
           path: ref
+      - uses: actions/checkout@v5
+        if: inputs.fix != ''
+        with:
+          repository: ${{ inputs.fixrepo }}
+          ref: ${{ inputs.fix }}
+          path: fix
       - name: Dependencies
         run: |
           scripts/virt/vm-probe.sh deps 2>&1 | tee deps.txt
-          for d in base ref; do git -C $d log -1 --format="$d %H %s"; done | tee -a deps.txt
+          for d in base ref fix; do if [ -d $d ]; then git -C $d log -1 --format="$d %H %s"; fi; done | tee -a deps.txt
       - name: Scenario
         run: |
           set +e
           sudo scripts/virt/vm-probe.sh scen $PWD/base $PWD/out/base-libxml2 libxml2
           sudo scripts/virt/vm-probe.sh scen $PWD/ref $PWD/out/ref-libxml2 libxml2
           sudo scripts/virt/vm-probe.sh scen $PWD/ref $PWD/out/ref-etree etree
+          vers="base-libxml2 ref-libxml2 ref-etree"
+          if [ -d fix ]; then
+            sudo scripts/virt/vm-probe.sh scen $PWD/fix $PWD/out/fix-libxml2 libxml2
+            sudo scripts/virt/vm-probe.sh scen $PWD/fix $PWD/out/fix-etree etree
+            vers="$vers fix-libxml2 fix-etree"
+          fi
           sudo chown -R $(id -u) out
           diff -ru out/base-libxml2 out/ref-libxml2 > out/diff-base-ref.txt
           diff -ru out/ref-libxml2 out/ref-etree > out/diff-libxml2-etree.txt
+          if [ -d fix ]; then diff -ru out/ref-libxml2 out/fix-libxml2 > out/diff-ref-fix.txt; fi
           {
             echo "### kvm / ${{ matrix.runner }}"
             echo '```'
             cat deps.txt | tail -12
             echo "kernel: $(uname -r)"
-            for v in base-libxml2 ref-libxml2 ref-etree; do echo "== $v"; cat out/$v/rc.txt; done
+            for v in $vers; do echo "== $v"; cat out/$v/rc.txt; done
             echo "== diff base vs ref (lines): $(wc -l < out/diff-base-ref.txt)"
             echo "== diff libxml2 vs etree (lines): $(wc -l < out/diff-libxml2-etree.txt)"
-            head -300 out/diff-libxml2-etree.txt
+            [ -f out/diff-ref-fix.txt ] && { echo "== diff ref vs fix"; grep -E '^[-+][^-+]' out/diff-ref-fix.txt | grep -v 'channel/[0-9]*-vm' | head -80; }
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

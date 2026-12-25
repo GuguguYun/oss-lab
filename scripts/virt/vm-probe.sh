@@ -60,11 +60,11 @@ scen() {
     virsh dumpxml --inactive "$2" 2>/dev/null | norm >"$out/$1.cfg.xml"
   }
   cleanup() {
-    for d in vmA vmA-clone vmB vmC vmD vmE vmF; do
+    for d in vmA vmA-clone vmB vmC vmD vmE vmF vmG; do
       virsh destroy $d >/dev/null 2>&1
       virsh undefine --nvram --remove-all-storage $d >/dev/null 2>&1 || virsh undefine --nvram $d >/dev/null 2>&1 || virsh undefine $d >/dev/null 2>&1
     done
-    rm -f $D/vmA*.qcow2 $D/extra*.qcow2 $D/vmB*.qcow2 $D/vmC*.qcow2 $D/vmD*.qcow2 $D/vmP*.qcow2; virsh pool-refresh default >/dev/null 2>&1
+    rm -f $D/vmA*.qcow2 $D/extra*.qcow2 $D/vmB*.qcow2 $D/vmC*.qcow2 $D/vmD*.qcow2 $D/vmP*.qcow2 $D/vmG*.qcow2; virsh pool-refresh default >/dev/null 2>&1
   }
   cleanup
   cp /tmp/img/cirros.img $D/vmA.qcow2
@@ -86,8 +86,8 @@ scen() {
   step edit-disk-bootorder $VX vmA --edit target=vda --disk boot.order=1
   step add-sound $VX vmA --add-device --sound default
   step edit-video $VX vmA --edit --video model=virtio
-  step add-qemu-cmdline $VX vmA --edit --qemu-commandline="-device isa-debugcon,iobase=0x402"
-  step add-channel $VX vmA --add-device --channel unix,target.type=virtio,target.name=org.qemu.guest_agent.0
+  step add-qemu-cmdline $VX vmA --edit --qemu-commandline="-device isa-debugcon,iobase=0x402,chardev=dbg -chardev null,id=dbg"
+  step add-channel $VX vmA --add-device --channel unix,target.type=virtio,target.name=org.example.probe.0
   step add-rng $VX vmA --add-device --rng /dev/urandom
   step add-watchdog $VX vmA --add-device --watchdog i6300esb
   step edit-cpu $VX vmA --edit --cpu host-passthrough
@@ -130,6 +130,19 @@ scen() {
   cp /tmp/img/cirros.img $D/vmD.qcow2
   step install-cloudinit $VI --name vmD --memory 256 --import --disk path=$D/vmD.qcow2,bus=virtio --osinfo cirros0.5.2 --cloud-init root-password-generate=on,disable=on --graphics none --noautoconsole --wait 2
   sleep 2; dump 14-cloudinit vmD
+  # VM that already uses per-device boot order (virt-manager Boot Options page / --disk boot.order=)
+  cp /tmp/img/cirros.img $D/vmG.qcow2
+  step bo-install $VI --name vmG --memory 256 --import --disk path=$D/vmG.qcow2,bus=virtio,boot.order=1 --network network=default,boot.order=2 --osinfo cirros0.5.2 --graphics none --noautoconsole
+  sleep 2; step bo-destroy virsh destroy vmG
+  step bo-edit-boot $VX vmG --edit --boot hd,network,menu=on
+  dump 22-bo-edited vmG
+  step bo-start virsh start vmG
+  sleep 3; dump 23-bo-running vmG; virsh destroy vmG >/dev/null 2>&1
+  # same edit on the VM created by this version's plain virt-install (vmA)
+  virsh destroy vmA >/dev/null 2>&1
+  step plain-edit-boot $VX vmA --edit --boot network,hd
+  dump 24-plain-edited vmA
+  step plain-edit-boot-cdrom $VX vmA --edit --boot cdrom,hd
   # secure boot toggles (new --boot secure-boot= in main; base will reject the option)
   step sb-install $VI --name vmE --memory 512 --disk none --boot uefi --osinfo linux2022 --graphics vnc --noautoconsole --wait 0 --tpm none
   sleep 2; step sb-destroy virsh destroy vmE
