@@ -1,6 +1,7 @@
 // Go SDK (github.com/modelcontextprotocol/go-sdk) client against an HTTP MCP server
 // (Streamable HTTP at .../mcp, SSE at .../sse). usage: client URL ROUNDS -> one JSON line.
-// Each round sends tools/list, prompts/list, resources/list, 2x tools/call ping, tools/list at once.
+// Each round sends tools/list, prompts/list, resources/list, 2x resources/read, 2x tools/call ping,
+// tools/list at once.
 package main
 
 import (
@@ -76,6 +77,14 @@ func main() {
 			call("tools/list", func(c context.Context) error { _, err := session.ListTools(c, nil); return err }),
 			call("prompts/list", func(c context.Context) error { _, err := session.ListPrompts(c, nil); return err }),
 			call("resources/list", func(c context.Context) error { _, err := session.ListResources(c, nil); return err }),
+			call("resources/read", func(c context.Context) error {
+				_, err := session.ReadResource(c, &mcp.ReadResourceParams{URI: "k8s://default/pods"})
+				return err
+			}),
+			call("resources/read", func(c context.Context) error {
+				_, err := session.ReadResource(c, &mcp.ReadResourceParams{URI: "k8s://namespaces"})
+				return err
+			}),
 			call("tools/call ping", func(c context.Context) error {
 				_, err := session.CallTool(c, &mcp.CallToolParams{Name: "ping", Arguments: map[string]any{}})
 				return err

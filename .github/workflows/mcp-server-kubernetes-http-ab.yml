@@ -1,7 +1,7 @@
 name: mcp-server-kubernetes http/sse a/b
 
 # Same runner, a kind cluster, and three builds of Flux159/mcp-server-kubernetes from source:
-# <old> (last release on @modelcontextprotocol/sdk 1.26), <base> (main) and <head> (a fix branch).
+# <old> (v3.2.0, the last release on @modelcontextprotocol/sdk 1.25), <base> (main) and <head> (a fix branch).
 # Each build is started fresh per test in Streamable HTTP mode and in SSE mode, and real MCP
 # clients (TypeScript SDK v1, Python SDK, Go SDK) send requests at the same time, the way hosts do
 # after initialize or for parallel tool calls; the "two" and "join" scenarios use two clients.
@@ -14,7 +14,7 @@ on:
       base_repo:
         default: Flux159/mcp-server-kubernetes
       old:
-        default: v4.1.9
+        default: v3.2.0
       base:
         default: main
       head_repo:
@@ -89,9 +89,9 @@ jobs:
         working-directory: h
         run: |
           trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
-          echo "rounds per client: ${{ inputs.rounds }}; burst = 6 requests at once per round" >> "$GITHUB_STEP_SUMMARY"
+          echo "rounds per client: ${{ inputs.rounds }}; burst = 8 requests at once per round" >> "$GITHUB_STEP_SUMMARY"
           ./http-ab.sh ${{ inputs.rounds }} old base head
       - name: Server logs
         if: always()
         run: |
-          for f in /tmp/srv-*.log; do echo "===== $f"; grep -v '^\s*$' "$f" | grep -i -E 'error|already|unhandled|throw|exit' | sort | uniq -c | sort -rn | head -8; done
+          for f in /tmp/srv-*.log; do echo "===== $f"; grep -v '^\s*$' "$f" | grep -i -E 'error|already|unhandled|throw|exit' | sort | uniq -c | sort -rn | head -8 || true; done
