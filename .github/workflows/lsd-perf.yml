@@ -65,8 +65,8 @@ jobs:
             echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
             (cd $side && cargo build --release --locked -q) || exit 1
             cp $side/target/release/lsd /tmp/lsd-$side
-            if [ "${{ inputs.profile }}" = true ] && [ $side = base ]; then
-              (cd $side && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release --locked -q --target-dir target-prof) && cp $side/target-prof/release/lsd /tmp/lsd-prof
+            if [ "${{ inputs.profile }}" = true ]; then
+              (cd $side && CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release --locked -q --target-dir target-prof) && cp $side/target-prof/release/lsd /tmp/lsd-prof-$side
             fi
           done
       - name: Data
@@ -81,7 +81,9 @@ jobs:
             echo >> "$GITHUB_STEP_SUMMARY"
           done
           echo "### system calls: GNU ls -al flat10k" >> "$GITHUB_STEP_SUMMARY"
-          (cd /tmp/lsd-data && strace -f -c -U name,calls,errors -S calls ls --color=always -al flat10k >/dev/null) 2>&1 | head -12 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          (cd /tmp/lsd-data && strace -f -c -U name,calls,errors -S calls -o /tmp/lsd-out/strace/gnu-ls-al.strace ls --color=always -al flat10k >/dev/null)
+          (cd /tmp/lsd-data && strace -f -c -U name,calls,errors -S calls -o /tmp/lsd-out/strace/gnu-ls.strace ls --color=always flat10k >/dev/null)
+          head -12 /tmp/lsd-out/strace/gnu-ls-al.strace | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
       - name: Output comparison
         if: inputs.head != ''
         run: |
@@ -119,10 +121,15 @@ jobs:
         run: |
           eval "$(dircolors -b)"
           cd /tmp/lsd-data
-          valgrind --tool=callgrind --callgrind-out-file=/tmp/lsd-out/callgrind.al /tmp/lsd-prof --color=always --icon=always -al flat10k >/dev/null 2>/tmp/lsd-out/callgrind.err || tail -5 /tmp/lsd-out/callgrind.err
-          callgrind_annotate --inclusive=yes /tmp/lsd-out/callgrind.al 2>/dev/null | head -60 > /tmp/lsd-out/callgrind-incl.txt
-          callgrind_annotate /tmp/lsd-out/callgrind.al 2>/dev/null | head -45 > /tmp/lsd-out/callgrind-self.txt
-          { echo "### callgrind, lsd -al flat10k (base)"; echo '```'; cut -c1-200 /tmp/lsd-out/callgrind-incl.txt; echo '```'; echo '```'; cut -c1-200 /tmp/lsd-out/callgrind-self.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for side in base head; do
+            [ -x /tmp/lsd-prof-$side ] || continue
+            for flags in "" "-al"; do
+              f=/tmp/lsd-out/callgrind-$side${flags:+-al}
+              valgrind --tool=callgrind --callgrind-out-file=$f.out /tmp/lsd-prof-$side --color=always --icon=always $flags flat10k >/dev/null 2>$f.err || tail -5 $f.err
+              callgrind_annotate --inclusive=yes $f.out > $f-incl.txt 2>/dev/null || true
+              echo "- callgrind instructions, $side, lsd ${flags:-(grid)} flat10k: $(grep -o 'Collected : [0-9]*' $f.err)" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
