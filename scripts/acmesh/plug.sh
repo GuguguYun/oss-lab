@@ -43,3 +43,19 @@ acme --issue --dns "$PLUGIN" --dnssleep 3 -d "m1$label.example.test" -d "m2$labe
 rec issue-multi $? "$(chk "m1$label.example.test") left:$(txts "m1$label.example.test" "m2$label.example.test" "a.b.m3$label.example.test")"
 acme --renew -d "w$label.example.test" --force
 rec renew-wild $? "$(chk "w$label.example.test") left:$(txts "w$label.example.test")"
+
+# Two hosts, one name: host A adds its value and waits 25 s before asking
+# for validation; host B, starting 3 s later, issues for the same name and
+# cleans up in the meantime. A must still find its own value.
+hA=$(mktemp -d /tmp/le.XXXXXX); hB=$(mktemp -d /tmp/le.XXXXXX)
+acmeh() { local h=$1; shift; echo "### $(date +%T) [$(basename $h)] acme.sh $*" >>"$log"; timeout 300 bash "$src/acme.sh" --home "$h" --config-home "$h" "$@" >>"$log.$(basename $h)" 2>&1; }
+for h in "$hA" "$hB"; do acmeh "$h" --set-default-ca --server https://localhost:14000/dir; acmeh "$h" --register-account -m acme@example.test; done
+n=two$label.example.test
+( acmeh "$hA" --issue --dns "$PLUGIN" --dnssleep 25 -d "$n"; echo $? >"$out/hostA.rc" ) &
+sleep 3
+acmeh "$hB" --issue --dns "$PLUGIN" --dnssleep 3 -d "$n" -d "b.$n"; rcB=$?
+left=$(txts "$n")
+wait
+rcA=$(cat "$out/hostA.rc")
+errA=$(grep -o -E 'Verify error[^"]*' "$log.$(basename "$hA")" | head -1 | cut -c1-90)
+rec two-hosts "$rcA" "hostA=$([ "$rcA" = 0 ] && echo issued || echo FAILED) hostB=$([ "$rcB" = 0 ] && echo issued || echo FAILED) at-name-after-B:${left} ${errA}"
