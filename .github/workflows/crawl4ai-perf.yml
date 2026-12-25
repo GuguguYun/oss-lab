@@ -1,0 +1,109 @@
+name: crawl4ai perf
+
+# crawl4ai arun_many over a local static site (nginx), HTTP strategy (no browser):
+# wall / CPU vs. number of URLs for the dispatchers. Optional A/B of two refs. Exploration.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: unclecode/crawl4ai
+      ref:
+        default: main
+      ref_b:
+        description: "second ref (e.g. a fork branch) to compare, '' = none"
+        default: ""
+      repo_b:
+        default: ""
+      sizes:
+        default: "500 1000 2000 4000"
+      variants:
+        default: "mad sem"
+      rounds:
+        default: "3"
+      profile:
+        description: "VARIANT:N to profile ('' = none)"
+        default: "mad:2000"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: target
+      - uses: actions/checkout@v5
+        if: inputs.ref_b != ''
+        with:
+          repository: ${{ inputs.repo_b || inputs.repo }}
+          ref: ${{ inputs.ref_b }}
+          path: target_b
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          echo "- A ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          python -m venv /tmp/va && /tmp/va/bin/pip install -q ./target
+          if [ -d target_b ]; then
+            echo "- B ${{ inputs.repo_b || inputs.repo }}: $(git -C target_b log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            python -m venv /tmp/vb && /tmp/vb/bin/pip install -q ./target_b
+          fi
+          /tmp/va/bin/pip freeze | grep -i -E "^(crawl4ai|aiohttp|lxml|psutil)=" | tee -a "$GITHUB_STEP_SUMMARY"
+          which nginx || { sudo apt-get update -q && sudo apt-get install -y -q nginx-core; }
+      - name: Site
+        run: |
+          python -I lab/scripts/crawl/gen_site.py /tmp/site 4000
+          bash lab/scripts/crawl/nginx.sh /tmp/site
+      - name: Runs
+        run: |
+          mkdir -p /tmp/res; cd /tmp/res
+          envs="a"; [ -d $GITHUB_WORKSPACE/target_b ] && envs="a b"
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            for n in ${{ inputs.sizes }}; do
+              for v in ${{ inputs.variants }}; do
+                for e in $envs; do
+                  line=$(/tmp/v$e/bin/python -I $GITHUB_WORKSPACE/lab/scripts/crawl/c4a_bench.py $v http://127.0.0.1:8080 $n 2>>/tmp/res/err.txt | grep '^RESULT' | sed 's/^RESULT //')
+                  echo "{\"round\": $r, \"env\": \"$e\", \"r\": ${line:-null}}" | tee -a /tmp/res/results.jsonl
+                done
+              done
+            done
+          done
+          python -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, statistics as st, collections
+          rows = [json.loads(l) for l in open('/tmp/res/results.jsonl')]
+          by = collections.defaultdict(list)
+          for x in rows:
+              if x['r']: by[(x['env'], x['r']['variant'], x['r']['n'])].append(x['r'])
+          print('| env | variant | URLs | ok | wall s median (min–max) | CPU s median (min–max) | CPU ms/URL |')
+          print('|---|---|---|---|---|---|---|')
+          for k in sorted(by):
+              xs = by[k]; w = [x['wall_s'] for x in xs]; c = [x['cpu_s'] for x in xs]
+              print(f"| {k[0]} | {k[1]} | {k[2]} | {xs[0]['ok']} | {st.median(w):.2f} ({min(w):.2f}–{max(w):.2f}) | {st.median(c):.2f} ({min(c):.2f}–{max(c):.2f}) | {st.median(c)/k[2]*1000:.2f} |")
+          PY
+      - name: Profile
+        if: inputs.profile != ''
+        run: |
+          cd /tmp/res
+          IFS=: read -r v n <<< "${{ inputs.profile }}"
+          /tmp/va/bin/python -I -m cProfile -o /tmp/res/prof.out $GITHUB_WORKSPACE/lab/scripts/crawl/c4a_bench.py $v http://127.0.0.1:8080 $n > /tmp/res/prof-log.txt 2>&1 || true
+          /tmp/va/bin/python -I -c "import pstats; s=pstats.Stats('/tmp/res/prof.out'); s.sort_stats('tottime').print_stats(35); s.sort_stats('cumulative').print_stats(70)" > /tmp/res/prof.txt
+          { echo "### cProfile ${{ inputs.profile }} (tottime)"; echo '```'; grep -A 40 'Ordered by: internal time' /tmp/res/prof.txt | sed 's#/tmp/va/lib/python3.12/site-packages/##' | cut -c1-200; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: crawl4ai-perf
+          path: /tmp/res

@@ -1,0 +1,125 @@
+name: agentfw-loop
+# Per-round framework overhead of Python agent frameworks against an offline
+# fake OpenAI server (scripts/agentfw/fake_openai.py): N tool-call rounds,
+# zero model latency, gap between a model reply and the next model request.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "comma-separated target names (empty = all)"
+        required: false
+        default: ""
+      rounds:
+        description: "tool-call rounds"
+        required: false
+        default: "100"
+      reps:
+        description: "repetitions"
+        required: false
+        default: "3"
+      refs:
+        description: "optional name=repo@ref overrides, comma-separated (e.g. agentscope=GuguguYun/agentscope@branch)"
+        required: false
+        default: ""
+      runner:
+        required: false
+        default: "ubuntu-24.04"
+jobs:
+  loop:
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: agentscope
+            repo: agentscope-ai/agentscope
+            install: "./up"
+            parallel: "1"
+          - name: beeai
+            repo: i-am-bee/beeai-framework
+            install: "./up/python"
+            parallel: "1"
+          - name: mini
+            repo: SWE-agent/mini-swe-agent
+            install: "./up"
+            parallel: "0"
+          - name: gptme
+            repo: gptme/gptme
+            install: "./up"
+            parallel: "0"
+    env:
+      ROUNDS: ${{ inputs.rounds }}
+      TOOL_BYTES: "2000"
+    steps:
+      - name: skip?
+        id: sel
+        run: |
+          only="${{ inputs.only }}"
+          if [ -z "$only" ] || echo ",$only," | grep -q ",${{ matrix.name }},"; then echo run=1 >> $GITHUB_OUTPUT; else echo run=0 >> $GITHUB_OUTPUT; fi
+      - uses: actions/checkout@v4
+        if: steps.sel.outputs.run == '1'
+      - uses: actions/setup-python@v5
+        if: steps.sel.outputs.run == '1'
+        with:
+          python-version: "3.12"
+      - name: install
+        if: steps.sel.outputs.run == '1'
+        run: |
+          set -eux
+          pip install -q uv
+          repo=${{ matrix.repo }}; ref=""
+          for o in $(echo "${{ inputs.refs }}" | tr ',' ' '); do
+            if [ "${o%%=*}" = "${{ matrix.name }}" ]; then v=${o#*=}; repo=${v%@*}; ref=${v#*@}; fi
+          done
+          git clone -q https://github.com/$repo.git up
+          [ -n "$ref" ] && git -C up checkout -q "$ref"
+          echo "CHECKOUT $repo $(git -C up rev-parse HEAD)"
+          echo "commit=$repo@$(git -C up rev-parse HEAD)" >> $GITHUB_ENV
+          uv venv -q /tmp/venv --python "$(which python)"
+          uv pip install -q --python /tmp/venv/bin/python ${{ matrix.install }} pyyaml
+          uv pip freeze --python /tmp/venv/bin/python > /tmp/freeze.txt
+      - name: sequential rounds
+        if: steps.sel.outputs.run == '1'
+        run: |
+          set -u
+          export PATH=/tmp/venv/bin:$PATH
+          S=$GITHUB_WORKSPACE/scripts/agentfw
+          cd /tmp
+          echo "# ${{ matrix.name }} @ ${commit}, ROUNDS=$ROUNDS, tool result $TOOL_BYTES bytes, runner ${{ inputs.runner }}" | tee -a $GITHUB_STEP_SUMMARY
+          . $S/env_${{ matrix.name }}.sh
+          if [ ${{ matrix.name }} = mini ]; then
+            TRAJ_OUT=/tmp/traj.json bash $S/run_loop.sh mini-save ${{ inputs.reps }} -- "${CMD[@]}" | tee -a $GITHUB_STEP_SUMMARY || true
+          fi
+          bash $S/run_loop.sh ${{ matrix.name }} ${{ inputs.reps }} -- "${CMD[@]}" | tee -a $GITHUB_STEP_SUMMARY || true
+      - name: parallel tool calls (4 per turn, 200 ms each)
+        if: steps.sel.outputs.run == '1' && matrix.parallel == '1'
+        run: |
+          set -u
+          export PATH=/tmp/venv/bin:$PATH ROUNDS=5 PARALLEL=4 TOOL_SLEEP_MS=200
+          S=$GITHUB_WORKSPACE/scripts/agentfw
+          cd /tmp
+          . $S/env_${{ matrix.name }}.sh
+          echo "## parallel: 4 tool calls per turn, each sleeps 200 ms (sequential would be >= 800 ms per round)" | tee -a $GITHUB_STEP_SUMMARY
+          bash $S/run_loop.sh ${{ matrix.name }}-par 1 -- "${CMD[@]}" | tee -a $GITHUB_STEP_SUMMARY || true
+      - name: profile
+        if: steps.sel.outputs.run == '1' && matrix.name != 'gptme'
+        run: |
+          set -u
+          export PATH=/tmp/venv/bin:$PATH
+          S=$GITHUB_WORKSPACE/scripts/agentfw
+          cd /tmp
+          . $S/env_${{ matrix.name }}.sh
+          [ ${{ matrix.name }} = mini ] && export TRAJ_OUT=/tmp/traj.json
+          bash $S/run_loop.sh ${{ matrix.name }}-prof 1 -- python -m cProfile -o /tmp/prof.out "${CMD[@]:1}" > /tmp/prof-gaps.md 2>&1 || true
+          { echo "## cProfile (one run)"; tail -n 20 /tmp/prof-gaps.md; python3 $S/profile_top.py /tmp/prof.out; } > /tmp/profile.md 2>&1
+          head -c 60000 /tmp/profile.md >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: steps.sel.outputs.run == '1'
+        with:
+          name: loop-${{ matrix.name }}
+          path: |
+            /tmp/req-*.jsonl
+            /tmp/gaps-*.json
+            /tmp/profile.md
+            /tmp/prof.out
+            /tmp/freeze.txt
