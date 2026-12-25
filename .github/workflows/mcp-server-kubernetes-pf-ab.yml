@@ -1,0 +1,85 @@
+name: mcp-server-kubernetes port_forward exit a/b
+
+# Same runner, a kind cluster with an nginx pod "web", and two builds of
+# Flux159/mcp-server-kubernetes from source (<base>, <head>). Real stdio clients (TypeScript SDK v1,
+# Python SDK, Go SDK) start the server, call port_forward pod/web <port>:80, check the port answers,
+# and then end the session their own way. 5 s later we count server processes and
+# `kubectl port-forward` processes still running, whether the port still forwards, and whether a
+# fresh session can port_forward the same local port.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: Flux159/mcp-server-kubernetes
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/mcp-server-kubernetes
+      head:
+        required: true
+      rounds:
+        default: "3"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: kind cluster and pod
+        run: |
+          kind create cluster --wait 180s
+          kubectl run web --image=nginx:alpine --port=80
+          kubectl wait --for=condition=Ready pod/web --timeout=180s
+          kubectl get pods -o wide
+      - name: Build
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          for side in base head; do
+            (cd $side && bun install >/dev/null && bun run build >/dev/null)
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          mkdir h && cd h
+          npm init -y >/dev/null && npm install --silent @modelcontextprotocol/sdk@1 zod
+          cp -r ../lab/scripts/mcp-k8s/. .
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q mcp
+          (cd go-pf && go mod init probe >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go build -o client .)
+          echo "- clients: @modelcontextprotocol/sdk $(node -p "require('./node_modules/@modelcontextprotocol/sdk/package.json').version"), python mcp $(/tmp/pyc/bin/python -c 'import importlib.metadata as m; print(m.version("mcp"))'), $(cd go-pf && go list -m github.com/modelcontextprotocol/go-sdk), kubectl $(kubectl version --client -o json | jq -r .clientVersion.gitVersion)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: A/B
+        working-directory: h
+        run: |
+          trap 'echo "===== STEP SUMMARY"; cat "$GITHUB_STEP_SUMMARY"' EXIT
+          ./pf-ab.sh ${{ inputs.rounds }} base head
