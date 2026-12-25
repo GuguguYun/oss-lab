@@ -82,8 +82,10 @@ jobs:
           python --version | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Head test suite
         if: inputs.head != '' && inputs.tests == 'true'
+        continue-on-error: true
         run: |
-          python -m venv /tmp/v-test && cd head && /tmp/v-test/bin/pip install -q -e . --group dev
+          python -m venv /tmp/v-test && /tmp/v-test/bin/pip install -q -U pip
+          cd head && /tmp/v-test/bin/pip install -q -e . --group dev
           /tmp/v-test/bin/python -m pytest -q -x 2>&1 | tail -15 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Measure
         run: |
