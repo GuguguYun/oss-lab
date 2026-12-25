@@ -43,8 +43,8 @@ jobs:
           set +e
           pytest -p no:cacheprovider -q -rfE -k "${{ inputs.k }}" --regenerate-output tests/test_cli.py 2>&1 | tail -40
           git status --porcelain
-          mkdir -p ../regen
-          git status --porcelain | awk '{print $2}' | while read f; do mkdir -p ../regen/$(dirname $f); cp $f ../regen/$f; done
+          mkdir -p regen-out
+          git status --porcelain | awk '{print $2}' | while read f; do mkdir -p regen-out/$(dirname $f); cp $f ../regen/$f; done
           {
             echo '```'
             git log -1 --format='%H %s'
@@ -55,4 +55,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: regen
-          path: ../regen/
+          path: regen-out/
