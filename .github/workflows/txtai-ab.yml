@@ -1,0 +1,94 @@
+name: txtai a/b
+
+# Same runner, CPU only: keyword (BM25 terms) and hybrid txtai indexes on a BEIR corpus. Every side is pure Python
+# source on PYTHONPATH over one shared set of dependencies, measured in alternating rounds. Sides: an optional
+# release tag of upstream, the upstream base ref and any number of head refs (repo@ref).
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        default: "v9.15.0"
+      base:
+        default: master
+      heads:
+        default: "GuguguYun/txtai@perf/keyword-single-doc"
+      sizes:
+        default: "10000,50000"
+      rounds:
+        default: "3"
+      model:
+        default: minishlab/potion-base-8M
+      dataset:
+        default: BeIR/trec-covid
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Sides and dependencies
+        run: |
+          sides=()
+          if [ -n "${{ inputs.release }}" ]; then
+            git clone -q --depth 1 --branch "${{ inputs.release }}" https://github.com/neuml/txtai.git side-release
+            sides+=(release)
+          fi
+          git clone -q https://github.com/neuml/txtai.git side-base && git -C side-base checkout -q "${{ inputs.base }}"
+          sides+=(base)
+          i=0
+          for h in ${{ inputs.heads }}; do
+            i=$((i+1)); repo=${h%@*}; ref=${h#*@}
+            git clone -q https://github.com/$repo.git side-head$i && git -C side-head$i checkout -q "$ref"
+            sides+=(head$i)
+          done
+          for s in "${sides[@]}"; do echo "- $s: $(git -C side-$s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"; done
+          echo "${sides[*]}" > /tmp/sides
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q ./side-base model2vec pyarrow
+          pip uninstall -y -q txtai
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+          pip freeze | grep -i -E "^(torch|faiss-cpu|numpy|model2vec|regex)=" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Corpus
+        run: |
+          curl -sSL -o /tmp/corpus.parquet "https://huggingface.co/datasets/${{ inputs.dataset }}/resolve/main/corpus/corpus-00000-of-00001.parquet"
+          python -I -c "
+          import json, pyarrow.parquet as pq
+          t = pq.read_table('/tmp/corpus.parquet').to_pylist()
+          with open('/tmp/corpus.jsonl', 'w') as f:
+              for r in t: f.write(json.dumps({'_id': r['_id'], 'title': r.get('title') or '', 'text': r.get('text') or ''}) + '\n')
+          print(len(t), 'docs')
+          "
+      - name: Measure
+        run: |
+          read -a sides < /tmp/sides
+          mkdir -p /tmp/txtai-ab
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            # Rotate the side order every round so drift on the runner hits every side alike
+            n=${#sides[@]}; order=()
+            for k in $(seq 0 $((n-1))); do order+=("${sides[$(( (k + r - 1) % n ))]}"); done
+            for s in "${order[@]}"; do
+              PYTHONPATH=$PWD/side-$s/src/python python lab/scripts/txtai/ab.py /tmp/corpus.jsonl $s $r /tmp/txtai-ab "${{ inputs.sizes }}" "${{ inputs.model }}"
+            done
+          done
+          python lab/scripts/txtai/ab_summary.py /tmp/txtai-ab "${sides[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: txtai-ab
+          path: /tmp/txtai-ab
