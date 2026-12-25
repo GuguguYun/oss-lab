@@ -451,6 +451,104 @@ def concurrent_stream():
     return (not errs and not bad), f"errors={errs} results={res}"
 
 
+PAR_JOBS = [  # (prompt, max_tokens): half end by length, half end by EOS
+    (COUNT, 6),
+    ("Say OK.", 64),
+    ("Count from 100 to 200 separated by spaces.", 9),
+    ("Reply with the single word yes.", 64),
+]
+PAR_ROUNDS = 12
+
+
+def _par_run(fn):
+    """Run PAR_JOBS concurrently PAR_ROUNDS times with small random start offsets; fn(job) -> observed."""
+    import random
+    rnd = random.Random(7)
+    obs, errs = [], []
+    for rnd_i in range(PAR_ROUNDS):
+        res = [None] * len(PAR_JOBS)
+
+        def one(i, delay):
+            time.sleep(delay)
+            try:
+                res[i] = fn(PAR_JOBS[i])
+            except Exception as e:  # noqa: BLE001
+                errs.append(f"{type(e).__name__}: {e}")
+
+        ths = [threading.Thread(target=one, args=(i, rnd.random() * 0.4)) for i in range(len(PAR_JOBS))]
+        [t.start() for t in ths]
+        [t.join() for t in ths]
+        obs.append(res)
+    return obs, errs
+
+
+def _expected(fn):
+    return [fn(j) for j in PAR_JOBS]  # sequential reference
+
+
+def _stream_finish(job):
+    p, mt = job
+    chunks = collect_stream(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=5,
+                            stream_options={"include_usage": True})
+    fins = [ch.choices[0].finish_reason for ch in chunks if ch.choices and ch.choices[0].finish_reason]
+    u = [ch.usage for ch in chunks if ch.usage]
+    return (fins[-1] if fins else None, len(fins), u[-1].completion_tokens if u else None)
+
+
+def parallel_finish_stream():
+    ref = _expected(_stream_finish)
+    obs, errs = _par_run(_stream_finish)
+    total = sum(len(r) for r in obs)
+    wrong = [(i, j, r[j], ref[j]) for i, r in enumerate(obs) for j in range(len(r)) if r[j] is None or r[j][0] != ref[j][0] or r[j][1] != 1]
+    missing = sum(1 for _, _, o, _ in wrong if o is not None and o[0] is None)
+    return (not wrong and not errs), (f"sequential={ref}; {len(wrong)}/{total} concurrent streams ended with a wrong or missing finish_reason "
+                                       f"({missing} without any finish_reason); errors={errs[:3]}; sample={wrong[:6]}")
+
+
+def _nonstream_finish(job):
+    p, mt = job
+    r = oc.chat.completions.create(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=5)
+    return (r.choices[0].finish_reason, r.usage.completion_tokens if r.usage else None)
+
+
+def parallel_finish_nonstream():
+    ref = _expected(_nonstream_finish)
+    obs, errs = _par_run(_nonstream_finish)
+    total = sum(len(r) for r in obs)
+    wrong = [(i, j, r[j], ref[j]) for i, r in enumerate(obs) for j in range(len(r)) if r[j] is None or r[j][0] != ref[j][0]]
+    return (not wrong and not errs), f"sequential={ref}; {len(wrong)}/{total} wrong finish_reason; errors={errs[:3]}; sample={wrong[:6]}"
+
+
+def _anthropic_stop(job):
+    p, mt = job
+    with ac.messages.stream(model=MODEL, max_tokens=mt, messages=msgs(p), temperature=0) as s:
+        final = s.get_final_message()
+    return final.stop_reason
+
+
+def parallel_anthropic_stop():
+    ref = _expected(_anthropic_stop)
+    obs, errs = _par_run(_anthropic_stop)
+    total = sum(len(r) for r in obs)
+    wrong = [(i, j, r[j], ref[j]) for i, r in enumerate(obs) for j in range(len(r)) if r[j] != ref[j]]
+    return (not wrong and not errs), f"sequential={ref}; {len(wrong)}/{total} wrong stop_reason; errors={errs[:3]}; sample={wrong[:6]}"
+
+
+def _logprobs_job(job):
+    p, mt = job
+    r = oc.chat.completions.create(model=MODEL, messages=msgs(p), max_tokens=mt, temperature=0, seed=5, logprobs=True)
+    lp = r.choices[0].logprobs
+    toks = "".join(t.token for t in lp.content) if lp and lp.content else None
+    return (toks == (r.choices[0].message.content or ""), toks, r.choices[0].message.content)
+
+
+def parallel_logprobs():
+    obs, errs = _par_run(_logprobs_job)
+    total = sum(len(r) for r in obs)
+    bad = [(i, j, r[j]) for i, r in enumerate(obs) for j in range(len(r)) if r[j] is None or not r[j][0]]
+    return (not bad and not errs), f"{len(bad)}/{total} responses whose logprobs tokens do not spell the content; errors={errs[:3]}; sample={bad[:4]}"
+
+
 # ---------------------------------------------------------------- Anthropic Messages
 AREF = {}
 
@@ -603,11 +701,19 @@ CHECKS = [
     ("concurrent_stream", concurrent_stream),
     ("abort_stream", abort_stream),
     ("abort_nonstream", abort_nonstream),
+    # only when asked for (ONLY=...): meant for --parallelrequests runs
+    ("parallel_finish_stream", parallel_finish_stream),
+    ("parallel_finish_nonstream", parallel_finish_nonstream),
+    ("parallel_anthropic_stop", parallel_anthropic_stop),
+    ("parallel_logprobs", parallel_logprobs),
 ]
+PARALLEL_ONLY = {"parallel_finish_stream", "parallel_finish_nonstream", "parallel_anthropic_stop", "parallel_logprobs"}
 
 only = set(sys.argv[3].split(",")) if len(sys.argv) > 3 and sys.argv[3] else None
 for name, fn in CHECKS:
     if only and name not in only:
+        continue
+    if not only and name in PARALLEL_ONLY:
         continue
     run(name, fn)
 
