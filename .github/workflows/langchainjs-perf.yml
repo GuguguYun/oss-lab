@@ -1,0 +1,68 @@
+name: langchainjs perf
+
+# Framework overhead of langchainjs (npm release) against a local fake OpenAI-compatible server
+# (fixed replies, no key, no cost). See scripts/langchainjs/bench.mjs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        default: "langchain @langchain/core @langchain/openai @langchain/langgraph openai zod"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          mkdir -p /tmp/w && cd /tmp/w && npm init -y >/dev/null
+          npm install --no-audit --no-fund ${{ inputs.packages }} >/tmp/npm.log 2>&1 || { tail -40 /tmp/npm.log; exit 1; }
+          node --version | tee -a "$GITHUB_STEP_SUMMARY"
+          for p in ${{ inputs.packages }}; do
+            v=$(node -p "require('/tmp/w/node_modules/$p/package.json').version")
+            g=$(npm view "$p@$v" gitHead 2>/dev/null)
+            echo "- $p $v gitHead ${g:-?}" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks 20 --log /tmp/fake.log > /tmp/fake.out 2>&1 &
+          sleep 1
+          cp lab/scripts/langchainjs/bench.mjs /tmp/w/bench.mjs
+          cd /tmp/w && node bench.mjs 18080 /tmp/langchainjs-perf.md
+          cat /tmp/langchainjs-perf.md >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json
+          rows=[json.loads(l) for l in open('/tmp/fake.log')]
+          chat=[r for r in rows if 'messages' in r]
+          print("\n## request sizes seen by the fake server (last 300 chat requests): bytes / messages")
+          tail=chat[-300:]
+          for i in (0,9,149,299):
+              if i < len(tail): print(f"- request {i+1}: {tail[i]['bytes']} bytes, {tail[i].get('messages')} messages")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: langchainjs-perf
+          path: |
+            /tmp/langchainjs-perf.md
+            /tmp/fake.log
