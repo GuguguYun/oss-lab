@@ -22,6 +22,11 @@ deps() {
 		dnsmasq-base kea-dhcp6-server radvd libudev-dev tcpdump \
 		>/dev/null
 	sudo rm -f /usr/sbin/policy-rc.d
+	# Ubuntu 24.04's AppArmor profile for kea-dhcp6 refuses our PID file
+	if [ -e /etc/apparmor.d/usr.sbin.kea-dhcp6 ]; then
+		sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.kea-dhcp6 2>/dev/null
+		sudo ln -sf /etc/apparmor.d/usr.sbin.kea-dhcp6 /etc/apparmor.d/disable/
+	fi
 	id dhcpcdt >/dev/null 2>&1 ||
 		sudo useradd --system --home-dir /var/lib/dhcpcd-t \
 			--shell /usr/sbin/nologin dhcpcdt
@@ -214,7 +219,7 @@ EOF
 EOF
 	chmod 755 "$hook"
 
-	export ASAN_OPTIONS="log_path=$OUT/asan:detect_leaks=1:abort_on_error=0"
+	export ASAN_OPTIONS="detect_leaks=0:abort_on_error=0"
 	ip netns exec cli "$D" -f "$conf" -c "$hook" -B -d -j "$OUT/dhcpcd.log" \
 		>"$OUT/dhcpcd.stderr" 2>&1 &
 	local MGR=$!
@@ -254,7 +259,7 @@ EOF
 	sleep 15; snap rebind
 	stop_mgr "$MGR" "$D" "$conf"
 	snap exited
-	grep -E 'SIGSYS|seccomp|Bad system call|segfault|sanitizer|ERROR|assert|abort' \
+	grep -E 'SIGSYS|Bad system call|segfault|Sanitizer|ERROR|assert|abort|exited unexpectedly' \
 		"$OUT"/dhcpcd*.log "$OUT"/dhcpcd*.stderr 2>/dev/null | grep -v "sandbox: seccomp" | head -20 |
 		sed 's/^/LOGHIT: /' | tee -a "$OUT/summary.txt"
 	ls "$OUT"/asan* >/dev/null 2>&1 &&

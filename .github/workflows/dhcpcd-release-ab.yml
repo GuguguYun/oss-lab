@@ -1,0 +1,73 @@
+name: dhcpcd release A/B
+
+# dhcpcd in manager mode, "dhcpcd -k vc" / "dhcpcd -x vc" with "release":
+# is the interface really stopped afterwards?  scripts/dhcpcd/release.sh in
+# three modes (dual stack with dnsmasq + Kea IA_NA/IA_PD + radvd; IPv4 only
+# with -k; IPv4 only with "release" and -x), each followed by a carrier
+# flap, for several dhcpcd versions on the same runner image, on Ubuntu
+# 22.04 (kernel 6.8), 24.04 (kernel 7.0) and 24.04 arm64.
+
+on:
+  workflow_dispatch:
+    inputs:
+      vers:
+        description: 'JSON list of "label=repo@ref[@configure args]"'
+        default: '["10.2.4=NetworkConfiguration/dhcpcd@v10.2.4","10.5.3=NetworkConfiguration/dhcpcd@v10.5.3","master=NetworkConfiguration/dhcpcd@master","fix=GuguguYun/dhcpcd@release-keep-stopping","fixasan=GuguguYun/dhcpcd@release-keep-stopping@--sanitize --disable-seccomp"]'
+      modes:
+        default: ds v4 v4x
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        ver: ${{ fromJSON(inputs.vers) }}
+    name: ${{ matrix.runner }} ${{ matrix.ver }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: scripts/dhcpcd/probe.sh deps | tee deps.txt
+      - name: Build
+        run: |
+          spec='${{ matrix.ver }}'
+          label=${spec%%=*}; rest=${spec#*=}
+          repo=${rest%%@*}; rest=${rest#*@}
+          ref=${rest%%@*}; args=
+          [ "$rest" != "$ref" ] && args=${rest#*@}
+          echo "LABEL=$label" >> "$GITHUB_ENV"
+          scripts/dhcpcd/probe.sh build "$repo" "$ref" dut $args | tee build.txt
+          test "${PIPESTATUS[0]}" = 0
+      - name: Scenarios
+        run: |
+          export ASAN_OPTIONS=detect_leaks=0
+          for m in ${{ inputs.modes }}; do
+            sudo -E scripts/dhcpcd/release.sh /opt/dut/sbin/dhcpcd "out/$m" "$m" 2>&1 | tee "scen-$m.txt"
+          done
+          {
+            echo "### ${{ matrix.runner }} / $LABEL"
+            echo '```'
+            cat deps.txt build.txt
+            echo "kernel: $(uname -r)  arch: $(uname -m)"
+            for m in ${{ inputs.modes }}; do echo; echo "== mode $m"; cat "out/$m/summary.txt"; done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rel-${{ matrix.runner }}-${{ env.LABEL }}
+          path: |
+            out/
+            scen-*.txt
+            build.txt
