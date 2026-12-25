@@ -1,0 +1,97 @@
+name: koboldcpp ttft a/b
+
+# Same runner, CPU only, small GGUF model: time to first streamed token (chat / completions / KoboldAI
+# stream) and non-streaming latency for release binaries and source builds of upstream and a branch.
+# Sides are measured in alternating rounds so drift on the runner hits every side alike.
+
+on:
+  workflow_dispatch:
+    inputs:
+      releases:
+        default: "v1.127.1"
+      base_repo:
+        default: LostRuins/koboldcpp
+      base:
+        default: concedo
+      build_base:
+        default: "true"
+      head_repo:
+        default: GuguguYun/koboldcpp
+      head:
+        default: ""
+      model_url:
+        default: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      rounds:
+        default: "3"
+      runs:
+        default: "30"
+      extra_args:
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ttft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        if: inputs.build_base == 'true'
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Model, binaries, builds
+        run: |
+          pip install -q httpx jinja2 numpy
+          curl -sSL -o /tmp/model.gguf "${{ inputs.model_url }}"
+          for t in ${{ inputs.releases }}; do
+            curl -sSL -o /tmp/kcpp-$t "https://github.com/LostRuins/koboldcpp/releases/download/$t/koboldcpp-linux-x64-nocuda" && chmod +x /tmp/kcpp-$t
+          done
+          for side in base head; do
+            [ -d $side ] || continue
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $side && make koboldcpp_default -j$(nproc) >/tmp/build-$side.log 2>&1) || { tail -50 /tmp/build-$side.log; exit 1; }
+          done
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        run: |
+          mkdir -p /tmp/kcpp-perf
+          sides=()
+          for t in ${{ inputs.releases }}; do sides+=("$t"); done
+          [ -d base ] && sides+=(base)
+          [ -d head ] && sides+=(head)
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            for s in "${sides[@]}"; do
+              flags=(--model /tmp/model.gguf --port 5001 --contextsize 4096 --skiplauncher --usecpu --threads 4 --quiet ${{ inputs.extra_args }})
+              if [ -d "$s" ]; then (cd $s && exec python koboldcpp.py "${flags[@]}") >/tmp/srv-$s-$r.log 2>&1 &
+              else /tmp/kcpp-$s "${flags[@]}" >/tmp/srv-$s-$r.log 2>&1 & fi
+              pid=$!
+              for i in $(seq 1 180); do curl -sf http://127.0.0.1:5001/api/extra/version >/dev/null && break; sleep 1; done
+              python lab/scripts/kcpp/perf_ttft.py http://127.0.0.1:5001 "$s" /tmp/kcpp-perf/$s-r$r.json ${{ inputs.runs }} > /tmp/kcpp-perf/$s-r$r.txt || echo "measure failed $s $r"
+              kill $pid; sleep 2; kill -9 $pid 2>/dev/null; pkill -9 -f koboldcpp 2>/dev/null; sleep 1
+            done
+          done
+          python lab/scripts/kcpp/perf_summary.py /tmp/kcpp-perf "${sides[@]}"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: kcpp-perf
+          path: /tmp/kcpp-perf
