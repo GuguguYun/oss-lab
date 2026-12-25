@@ -521,7 +521,7 @@ def parallel_finish_nonstream():
 
 def _anthropic_stop(job):
     p, mt = job
-    with ac.messages.stream(model=MODEL, max_tokens=mt, messages=msgs(p), temperature=0) as s:
+    with ac.messages.stream(model=MODEL, max_tokens=mt, messages=msgs(p), extra_body={"temperature": 0}) as s:
         final = s.get_final_message()
     return final.stop_reason
 
@@ -554,7 +554,7 @@ AREF = {}
 
 
 def a_basic():
-    r = ac.messages.create(model=MODEL, max_tokens=40, messages=msgs(HELLO), temperature=0)
+    r = ac.messages.create(model=MODEL, max_tokens=40, messages=msgs(HELLO), extra_body={"temperature": 0})
     AREF["hello"] = r
     ok = r.type == "message" and r.role == "assistant" and r.content and r.content[0].type == "text" \
         and r.stop_reason in ("end_turn", "max_tokens") and r.usage.input_tokens > 0 and r.usage.output_tokens > 0
@@ -562,12 +562,12 @@ def a_basic():
 
 
 def a_max_tokens():
-    r = ac.messages.create(model=MODEL, max_tokens=5, messages=msgs(COUNT), temperature=0)
+    r = ac.messages.create(model=MODEL, max_tokens=5, messages=msgs(COUNT), extra_body={"temperature": 0})
     return r.stop_reason == "max_tokens", f"stop={r.stop_reason} usage={r.usage}"
 
 
 def a_stop_sequence():
-    r = ac.messages.create(model=MODEL, max_tokens=80, messages=msgs(COUNT), temperature=0, stop_sequences=["7"])
+    r = ac.messages.create(model=MODEL, max_tokens=80, messages=msgs(COUNT), extra_body={"temperature": 0}, stop_sequences=["7"])
     t = "".join(b.text for b in r.content if b.type == "text")
     ok = r.stop_reason == "stop_sequence" and r.stop_sequence == "7" and "7" not in t
     return ok, f"stop={r.stop_reason} stop_sequence={r.stop_sequence!r} text={t!r}"
@@ -575,7 +575,7 @@ def a_stop_sequence():
 
 def a_stream():
     events = []
-    with ac.messages.stream(model=MODEL, max_tokens=40, messages=msgs(HELLO), temperature=0) as s:
+    with ac.messages.stream(model=MODEL, max_tokens=40, messages=msgs(HELLO), extra_body={"temperature": 0}) as s:
         for ev in s:
             events.append(ev.type)
         final = s.get_final_message()
@@ -593,7 +593,7 @@ def a_stream():
 
 
 def a_stream_stop_sequence():
-    with ac.messages.stream(model=MODEL, max_tokens=80, messages=msgs(COUNT), temperature=0, stop_sequences=["7"]) as s:
+    with ac.messages.stream(model=MODEL, max_tokens=80, messages=msgs(COUNT), extra_body={"temperature": 0}, stop_sequences=["7"]) as s:
         final = s.get_final_message()
     t = "".join(b.text for b in final.content if b.type == "text")
     ok = final.stop_reason == "stop_sequence" and final.stop_sequence == "7" and "7" not in t
@@ -606,7 +606,7 @@ A_WEATHER = {"name": "get_weather", "description": "Get the current weather for 
 
 def a_tools():
     r = ac.messages.create(model=MODEL, max_tokens=120, messages=msgs("What is the weather in Paris?"), tools=[A_WEATHER],
-                           tool_choice={"type": "any"}, temperature=0)
+                           tool_choice={"type": "any"}, extra_body={"temperature": 0})
     tu = [b for b in r.content if b.type == "tool_use"]
     ok = bool(tu) and tu[0].name == "get_weather" and isinstance(tu[0].input, dict) and "city" in tu[0].input and r.stop_reason == "tool_use"
     return ok, f"stop={r.stop_reason} content={r.content}"
@@ -614,7 +614,7 @@ def a_tools():
 
 def a_tools_stream():
     with ac.messages.stream(model=MODEL, max_tokens=120, messages=msgs("What is the weather in Paris?"), tools=[A_WEATHER],
-                            tool_choice={"type": "any"}, temperature=0) as s:
+                            tool_choice={"type": "any"}, extra_body={"temperature": 0}) as s:
         final = s.get_final_message()
     tu = [b for b in final.content if b.type == "tool_use"]
     ok = bool(tu) and tu[0].name == "get_weather" and isinstance(tu[0].input, dict) and "city" in tu[0].input and final.stop_reason == "tool_use"
