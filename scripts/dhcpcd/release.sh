@@ -111,6 +111,7 @@ EOF
 { "Dhcp6": {
   "interfaces-config": { "interfaces": [ "vs" ] },
   "lease-database": { "type": "memfile", "persist": false },
+  "server-id": { "type": "LLT", "persist": false },
   "preferred-lifetime": 300, "valid-lifetime": 600,
   "renew-timer": 150, "rebind-timer": 240,
   "subnet6": [ { "id": 1, "subnet": "fd50::/64", "interface": "vs",

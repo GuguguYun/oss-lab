@@ -72,6 +72,7 @@ kea_conf() { # kea_conf <na pool> <pd prefix> <file>
 { "Dhcp6": {
   "interfaces-config": { "interfaces": [ "vs" ] },
   "lease-database": { "type": "memfile", "persist": false },
+  "server-id": { "type": "LLT", "persist": false },
   "preferred-lifetime": 40, "valid-lifetime": 80,
   "renew-timer": 20, "rebind-timer": 32,
   "subnet6": [ { "id": 1, "subnet": "fd50::/64", "interface": "vs",
