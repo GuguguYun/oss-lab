@@ -167,6 +167,15 @@ echo "vc hook reasons after the carrier flap: $(awk -v t="$((T0 + 21))" '$1 >= t
 echo "dnsmasq ACKs on vs after dhcpcd $CMD vc: $(awk -v t="$(date -d @"$T0" '+%H:%M:%S')" '$3 >= t && /DHCPACK\(vs\)/' "$OUT/dnsmasq.log" | grep -oE '10\.50\.0\.[0-9]+' | paste -sd, -)" |
 	tee -a "$OUT/summary.txt"
 
+# the interface must still be startable again by hand
+T1=$(date +%s)
+timeout 30 ip netns exec cli "$D" -f "$conf" vc >>"$OUT/ctl.log" 2>&1
+echo "dhcpcd vc (start it again): exit $?" | tee -a "$OUT/summary.txt"
+sleep 15
+state restart
+echo "vc hook reasons after dhcpcd vc: $(awk -v t="$T1" '$1 >= t && $2 == "vc" {print $3}' "$OUT/hook.log" | paste -sd' ' -)" |
+	tee -a "$OUT/summary.txt"
+
 timeout 30 ip netns exec cli "$D" -f "$conf" -x >>"$OUT/ctl.log" 2>&1
 for i in $(seq 1 20); do kill -0 "$MGR" 2>/dev/null || break; sleep 1; done
 kill -0 "$MGR" 2>/dev/null && { echo "manager did not exit" | tee -a "$OUT/summary.txt"; kill -KILL "$MGR"; }
