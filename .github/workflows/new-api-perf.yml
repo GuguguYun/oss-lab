@@ -1,0 +1,82 @@
+name: new-api perf
+
+# Relay overhead of QuantumNous/new-api (latency, time to first token, throughput, memory, SQL
+# statements per request) against a fake OpenAI upstream (scripts/scan11-gw/fakellm): no real key.
+# The web console is not built (a stub web/dist is embedded); only the relay API is measured.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_repo:
+        default: QuantumNous/new-api
+      base:
+        default: main
+      head_repo:
+        default: GuguguYun/new-api
+      head:
+        default: ""
+      rounds:
+        default: "3"
+      variants:
+        default: "default memcache redis"
+      scen:
+        default: full
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: base/go.mod
+          cache: false
+      - name: Build
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq redis-server jq > /dev/null
+          redis-cli ping
+          mkdir -p bin
+          (cd lab/scripts/scan11-gw && go build -o ../../../bin/fakellm ./fakellm && go build -o ../../../bin/loadgen ./loadgen)
+          for side in base head; do
+            [ -d $side ] || continue
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            mkdir -p $side/web/dist && echo '<!doctype html><title>stub</title>' > $side/web/dist/index.html
+            (cd $side && GOWORK=off CGO_ENABLED=0 go build -o ../bin/na-$side .)
+          done
+          echo "- runner: $(uname -m), $(nproc) cpus, $(go version)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          VARIANTS: ${{ inputs.variants }}
+          SCEN: ${{ inputs.scen }}
+        run: bash lab/scripts/new-api/perf.sh bin out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: new-api-perf
+          path: |
+            out
+            !out/data-*
