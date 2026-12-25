@@ -12,7 +12,7 @@ on:
     inputs:
       vers:
         description: 'JSON list of "label=repo@ref[@configure args]"'
-        default: '["10.2.4=NetworkConfiguration/dhcpcd@v10.2.4","10.5.3=NetworkConfiguration/dhcpcd@v10.5.3","master=NetworkConfiguration/dhcpcd@master","fix=GuguguYun/dhcpcd@release-keep-stopping","fixasan=GuguguYun/dhcpcd@release-keep-stopping@--sanitize --disable-seccomp"]'
+        default: '["10.2.4=NetworkConfiguration/dhcpcd@v10.2.4","10.5.3=NetworkConfiguration/dhcpcd@v10.5.3","master=NetworkConfiguration/dhcpcd@master","fix=GuguguYun/dhcpcd@release-keep-stopping-v2","fixasan=GuguguYun/dhcpcd@release-keep-stopping-v2@--sanitize --disable-seccomp"]'
       modes:
         default: ds v4 v4x
       runners:
