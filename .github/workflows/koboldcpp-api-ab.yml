@@ -1,0 +1,107 @@
+name: koboldcpp api a/b
+
+# One runner, CPU only, a small GGUF model, and several KoboldCpp builds:
+# release binaries (koboldcpp-linux-x64-nocuda) for the last releases, plus source builds
+# (make koboldcpp_default) of upstream concedo and optionally a fix branch.
+# Each build is started once with the built-in instruct adapter and once with --jinja, and real
+# clients talk to it: the official openai Python SDK (chat, completions, responses, tools,
+# streaming, logprobs, structured output), the anthropic Python SDK (messages, streaming, tools),
+# the openai Node SDK stream helpers, plain Ollama JSON, concurrent requests, and a client that
+# stops reading a stream (what a host does when the user presses stop).
+
+on:
+  workflow_dispatch:
+    inputs:
+      releases:
+        description: space separated release tags to test as binaries
+        default: "v1.126.2 v1.127.1"
+      base_repo:
+        default: LostRuins/koboldcpp
+      base:
+        default: concedo
+      head_repo:
+        default: GuguguYun/koboldcpp
+      head:
+        description: fix branch (empty = skip)
+        default: ""
+      model_url:
+        default: https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf
+      modes:
+        default: default,jinja
+      only:
+        description: comma list of python checks (empty = all checks, plus the Node probe)
+        default: ""
+      extra_args:
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.base_repo }}
+          ref: ${{ inputs.base }}
+          path: base
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Clients, model, release binaries
+        run: |
+          python -m venv /tmp/pyc && /tmp/pyc/bin/pip install -q openai anthropic httpx
+          mkdir -p /tmp/nodeprobe && cp lab/scripts/kcpp/probe_node.mjs /tmp/nodeprobe/ && (cd /tmp/nodeprobe && npm init -y >/dev/null && npm install --silent openai)
+          echo "- clients: openai-python $(/tmp/pyc/bin/python -c 'import openai;print(openai.__version__)'), anthropic-python $(/tmp/pyc/bin/python -c 'import anthropic;print(anthropic.__version__)'), openai-node $(node -p "require('/tmp/nodeprobe/node_modules/openai/package.json').version")" | tee -a "$GITHUB_STEP_SUMMARY"
+          curl -sSL -o /tmp/model.gguf "${{ inputs.model_url }}"
+          echo "- model: ${{ inputs.model_url }} ($(stat -c %s /tmp/model.gguf) bytes)" | tee -a "$GITHUB_STEP_SUMMARY"
+          for t in ${{ inputs.releases }}; do
+            curl -sSL -o /tmp/kcpp-$t "https://github.com/LostRuins/koboldcpp/releases/download/$t/koboldcpp-linux-x64-nocuda"
+            chmod +x /tmp/kcpp-$t
+            echo "- release $t: koboldcpp-linux-x64-nocuda sha256 $(sha256sum /tmp/kcpp-$t | cut -c1-16)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+      - name: Build from source
+        run: |
+          pip install -q jinja2 numpy
+          for side in base head; do
+            [ -d $side ] || continue
+            echo "- $side: $(git -C $side log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $side && make koboldcpp_default -j$(nproc) >/tmp/build-$side.log 2>&1) || { tail -50 /tmp/build-$side.log; exit 1; }
+            ls -la $side/*.so
+          done
+      - name: A/B
+        run: |
+          # The source builds run with the runner's python3 (jinja2 installed above).
+          specs=()
+          for t in ${{ inputs.releases }}; do specs+=("$t=/tmp/kcpp-$t"); done
+          specs+=("base=src:$PWD/base")
+          [ -d head ] && specs+=("head=src:$PWD/head")
+          ONLY="${{ inputs.only }}" EXTRA_ARGS="${{ inputs.extra_args }}" bash lab/scripts/kcpp/ab.sh /tmp/model.gguf "${{ inputs.modes }}" "${specs[@]}"
+      - name: Server logs (tail)
+        if: always()
+        run: |
+          for f in /tmp/kcpp-res/srv-*.log; do echo "===== $f"; grep -a -i -E 'error|exception|traceback|abort|terminated|disconnect' "$f" | sort | uniq -c | sort -rn | head -15 || true; done
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: kcpp-results
+          path: /tmp/kcpp-res
