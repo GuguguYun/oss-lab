@@ -1,0 +1,77 @@
+name: dhcpcd explore
+
+# Builds dhcpcd <ref> and <base> (plain, and with upstream's --sanitize ASan
+# build) and runs scripts/dhcpcd/probe.sh: one dhcpcd manager (privsep on)
+# against real servers in network namespaces -- dnsmasq (DHCPv4), Kea
+# (DHCPv6 IA_NA + IA_PD), radvd (RA with M/O flags, RDNSS, DNSSL) -- through
+# bind, renew, MAC change, server renumbering, carrier flap, release and exit,
+# on Ubuntu 22.04 (kernel 6.8), 24.04 (kernel 7.0) and 24.04 arm64.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: NetworkConfiguration/dhcpcd
+      ref:
+        default: master
+      base:
+        default: v10.5.3
+      vers:
+        description: which builds get a job (ref base asan baseasan)
+        default: '["ref","base","asan","baseasan"]'
+      extra:
+        description: extra configure args for every build
+        default: ""
+      runners:
+        default: '["ubuntu-22.04","ubuntu-24.04","ubuntu-24.04-arm"]'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  explore:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.runners) }}
+        ver: ${{ fromJSON(inputs.vers) }}
+    name: ${{ matrix.runner }} ${{ matrix.ver }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: scripts/dhcpcd/probe.sh deps | tee deps.txt
+      - name: Build
+        run: |
+          case "${{ matrix.ver }}" in
+            ref) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" dut ${{ inputs.extra }} ;;
+            base) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.base }}" dut ${{ inputs.extra }} ;;
+            asan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.ref }}" dut --sanitize ${{ inputs.extra }} ;;
+            baseasan) scripts/dhcpcd/probe.sh build "${{ inputs.repo }}" "${{ inputs.base }}" dut --sanitize ${{ inputs.extra }} ;;
+          esac | tee build.txt
+          test "${PIPESTATUS[0]}" = 0
+      - name: Scenario
+        run: |
+          sudo scripts/dhcpcd/probe.sh scen dut out 2>&1 | tee scen.txt
+          {
+            echo "### ${{ matrix.runner }} / ${{ matrix.ver }}"
+            echo '```'
+            cat deps.txt build.txt
+            echo "kernel: $(uname -r)  arch: $(uname -m)  glibc: $(ldd --version | head -1)"
+            echo
+            cat out/summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dhcpcd-${{ matrix.runner }}-${{ matrix.ver }}
+          path: |
+            out/
+            scen.txt
+            build.txt
