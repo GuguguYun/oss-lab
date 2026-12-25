@@ -36,6 +36,9 @@ def reply_pieces():
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # headers and body go out in separate writes; without this, Nagle + delayed ACK
+    # can hold the body back ~40 ms and show up as fake client overhead
+    disable_nagle_algorithm = True
 
     def log_message(self, *a):
         pass
