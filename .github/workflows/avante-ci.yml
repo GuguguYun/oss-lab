@@ -1,0 +1,136 @@
+name: avante ci
+
+# Copy of avante.nvim's CI for a branch of any fork: .github/workflows/tests.yaml (build the
+# native libraries, Lua tests, Rust tests, ACP and LLM native integration tests on Linux and
+# macOS, Windows build) and .github/workflows/pre-commit.yaml (StyLua, luacheck, Lua annotation
+# check, Lua typecheck, clippy, ruff, pyright, ...). The steps of the shared
+# .github/actions/build and install-nix actions are inlined because they check out the
+# workflow's own repository.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: avante-corp/avante.nvim
+      ref:
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build-libraries:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            rust_target: x86_64-unknown-linux-gnu
+            feature: luajit
+          - os: macos-latest
+            arch: aarch64
+            rust_target: aarch64-apple-darwin
+            feature: luajit
+          - os: windows-latest
+            arch: x86_64
+            rust_target: x86_64-pc-windows-msvc
+            feature: luajit
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Checked out
+        shell: bash
+        run: |
+          echo "- ${{ matrix.os }}: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2.9.2
+        with:
+          prefix-key: v0-rust
+          key: ${{ matrix.rust_target }}-${{ matrix.feature }}
+          cache-workspace-crates: false
+      - name: Install Nix
+        if: runner.os != 'Windows'
+        uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+          extra-conf: |
+            extra-substituters = https://avante-nvim.cachix.org
+            extra-trusted-public-keys = avante-nvim.cachix.org-1:bxXX3jAkVDlvhLePyKfznp+rsvUpKm0onR8j0BuUKkA=
+            accept-flake-config = true
+      - name: Install avante dependencies
+        if: runner.os != 'Windows'
+        shell: bash
+        run: nix develop .#ci --command make setup-deps
+      - name: Build all crates (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CARGO_TARGET: ${{ matrix.rust_target }}
+        run: |
+          set -x
+          nix develop .#ci --command make nvim-build
+          cat nvim.log
+          ls -la lua
+      - name: Build all crates (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: make "${{ matrix.feature }}" CARGO_TARGET="${{ matrix.rust_target }}"
+      - name: Build all crates (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Build.ps1 -BuildFromSource true -Version "${{ matrix.feature }}" -Target "${{ matrix.rust_target }}"
+      - name: Run Lua tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          nix develop .#ci --command nvim --version
+          nix develop .#ci --command make luatest
+      - name: Run Rust tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            make rusttest CARGO_TARGET="${{ matrix.rust_target }}"
+          else
+            nix develop .#ci --command make rusttest CARGO_TARGET="${{ matrix.rust_target }}"
+          fi
+      - name: Run ACP native integration tests
+        if: runner.os != 'Windows' && matrix.feature == 'luajit'
+        shell: bash
+        run: nix develop .#ci --command make acp-integration-test CARGO_TARGET="${{ matrix.rust_target }}"
+      - name: Run LLM native integration tests
+        if: runner.os != 'Windows' && matrix.feature == 'luajit'
+        shell: bash
+        run: nix develop .#ci --command make llm-integration-test CARGO_TARGET="${{ matrix.rust_target }}"
+
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+      - name: Checked out
+        run: |
+          echo "- pre-commit: $(git log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+        with:
+          determinate: false
+          extra-conf: |
+            extra-substituters = https://avante-nvim.cachix.org
+            extra-trusted-public-keys = avante-nvim.cachix.org-1:bxXX3jAkVDlvhLePyKfznp+rsvUpKm0onR8j0BuUKkA=
+            accept-flake-config = true
+      - name: Setup Lua dependencies
+        run: nix develop .#ci --command make setup-deps
+      - name: setup rag service venv
+        run: nix develop .#ci --command make rag-venv
+      - name: Run pre-commit
+        run: nix develop .#ci --command make pre-commit
