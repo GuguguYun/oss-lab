@@ -199,7 +199,7 @@ jobs:
           echo "test_rate_limit_backoff (asserts the run took > 1.0 s; random delays + example.com latency):" >> "$GITHUB_STEP_SUMMARY"
           for k in 1 2 3 4 5; do
             for s in base head; do
-              r=$(cd $s && /tmp/v-$s/bin/python -m pytest tests/async/test_dispatchers.py -q -p no:cacheprovider -k test_rate_limit_backoff 2>&1 | grep -E "assert [0-9.]+ > 1.0|passed|failed" | tail -2 | tr '\n' ' ')
+              r=$(cd $s && /tmp/v-$s/bin/python -m pytest tests/async/test_dispatchers.py -q -p no:cacheprovider -k test_rate_limit_backoff 2>&1 | grep -E "assert [0-9.]+ > 1.0|passed|failed" | tail -2 | tr '\n' ' ' || true)
               echo "- round $k $s: $r" | tee -a "$GITHUB_STEP_SUMMARY"
             done
           done
