@@ -1,0 +1,107 @@
+name: lightrag a/b
+
+# Same-runner A/B of two LightRAG refs: ingestion with default file storages, fake LLM and
+# fake embedding (no network, no API key). A and B alternate for every round.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_a:
+        default: HKUDS/LightRAG
+      ref_a:
+        default: main
+      repo_b:
+        default: GuguguYun/LightRAG
+      ref_b:
+        default: perf-write-json-c-encoder
+      runs:
+        description: "space separated MODE:N[:delay] list"
+        default: "seq:300"
+      rounds:
+        default: "3"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo_a }}
+          ref: ${{ inputs.ref_a }}
+          path: a
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo_b }}
+          ref: ${{ inputs.ref_b }}
+          path: b
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          for e in a b; do
+            echo "- $e: $(git -C $e log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            python -m venv /tmp/v$e && /tmp/v$e/bin/pip install -q ./$e/lightrag-cli ./$e
+          done
+          /tmp/va/bin/python -I -c "import tiktoken; tiktoken.get_encoding('o200k_base'); tiktoken.get_encoding('cl100k_base')" || true
+      - name: Runs
+        run: |
+          mkdir -p /tmp/res; cd /tmp
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            for spec in ${{ inputs.runs }}; do
+              IFS=: read -r mode n delay <<< "$spec"
+              for e in a b; do
+                rm -rf /tmp/w
+                line=$(/tmp/v$e/bin/python -I $GITHUB_WORKSPACE/lab/scripts/lightrag/bench.py /tmp/w $mode $n ${delay:-0} 2>/tmp/res/err-$e-$r.txt | grep '^RESULT' | sed 's/^RESULT //')
+                echo "{\"round\": $r, \"env\": \"$e\", \"spec\": \"$spec\", \"r\": ${line:-null}}" | tee -a /tmp/res/results.jsonl | cut -c1-400
+                # keep one store of each side for a content comparison
+                [ $r = 1 ] && python -I - "$e" <<'PY'
+          import json, os, sys
+          d = '/tmp/w'; out = {}
+          for f in sorted(os.listdir(d)):
+              if f.endswith('.json'):
+                  try: out[f] = json.load(open(os.path.join(d, f)))
+                  except Exception as ex: out[f] = f'LOAD ERROR {ex}'
+          json.dump(out, open(f'/tmp/res/store-{sys.argv[1]}.json', 'w'), sort_keys=True)
+          PY
+              done
+            done
+          done
+          python -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, statistics as st, collections
+          rows = [json.loads(l) for l in open('/tmp/res/results.jsonl')]
+          by = collections.defaultdict(list)
+          for x in rows:
+              if x['r']: by[(x['spec'], x['env'])].append(x['r'])
+          print('| run | side | insert s median (min–max) | first 10% s/doc | last 10% s/doc | bytes written | store bytes | RSS MB |')
+          print('|---|---|---|---|---|---|---|---|')
+          for k in sorted(by):
+              xs = by[k]; t = [x['insert_total_s'] for x in xs]
+              f = [x.get('first10pct_median_s', 0) for x in xs]; l = [x.get('last10pct_median_s', 0) for x in xs]
+              print(f"| {k[0]} | {k[1]} | {st.median(t):.2f} ({min(t):.2f}–{max(t):.2f}) | {st.median(f):.3f} | {st.median(l):.3f} | {st.median([x['wchar_bytes'] for x in xs])/1e9:.2f} GB | {xs[0]['dir_bytes']/1e6:.1f} MB | {st.median([x['maxrss_mb'] for x in xs]):.0f} |")
+          def norm(s):
+              # drop wall-clock timestamps so the two stores can be compared
+              if isinstance(s, dict): return {k: norm(v) for k, v in s.items() if k not in ('create_time', 'update_time', 'created_at', 'updated_at', 'timestamp')}
+              if isinstance(s, list): return [norm(v) for v in s]
+              return s
+          a, b = norm(json.load(open('/tmp/res/store-a.json'))), norm(json.load(open('/tmp/res/store-b.json')))
+          print(f"\nJSON stores after round 1: {len(a)} files; content identical (timestamps ignored): {a == b}")
+          if a != b:
+              print('different files: ' + ', '.join(k for k in a if a.get(k) != b.get(k)))
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: lightrag-ab
+          path: /tmp/res
