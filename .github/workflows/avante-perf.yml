@@ -1,0 +1,107 @@
+name: avante perf
+
+# avante.nvim: cost of each streamed reply as the conversation grows, against a local fake
+# OpenAI-compatible server (fixed reply, no key, no cost). Native modules built from source.
+# See scripts/avante/perf_init.lua.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        default: avante-corp/avante.nvim
+      ref:
+        default: main
+      head_repo:
+        default: ""
+      head:
+        default: ""
+      turns:
+        default: "40"
+      chunks:
+        default: "400"
+      delay_ms:
+        default: "10"
+      newline_every:
+        default: "6"
+      modes:
+        default: "headless"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: main
+      - uses: actions/checkout@v5
+        if: inputs.head != ''
+        with:
+          repository: ${{ inputs.head_repo }}
+          ref: ${{ inputs.head }}
+          path: head
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lua5.1 liblua5.1-0-dev luarocks ripgrep >/dev/null
+          arch=$(uname -m); [ "$arch" = aarch64 ] && narch=arm64 || narch=x86_64
+          curl -sSL -o /tmp/nvim.tgz https://github.com/neovim/neovim/releases/download/stable/nvim-linux-$narch.tar.gz
+          sudo tar -C /opt -xzf /tmp/nvim.tgz && sudo ln -sf /opt/nvim-linux-$narch/bin/nvim /usr/local/bin/nvim
+          nvim --version | head -1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rustup toolchain install stable --profile minimal >/dev/null && rustup default stable
+          rustc --version | tee -a "$GITHUB_STEP_SUMMARY"
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build sides
+        run: |
+          for s in main head; do
+            [ -d $s ] || continue
+            echo "- $s: $(git -C $s log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd $s && luarocks --lua-version=5.1 --tree=/tmp/deps-$s make --only-deps --deps-mode=one avante.nvim-dev-1.rockspec >/tmp/deps-$s.log 2>&1) || { tail -40 /tmp/deps-$s.log; exit 1; }
+            (cd $s && make luajit >/tmp/build-$s.log 2>&1) || { tail -60 /tmp/build-$s.log; exit 1; }
+            ls $s/lua/*.so
+          done
+      - name: Measure
+        run: |
+          python lab/scripts/client11/fake_openai.py --port 18080 --chunks ${{ inputs.chunks }} --chunk-text "lorem ipsum dolor " \
+            --newline-every ${{ inputs.newline_every }} --delay-ms ${{ inputs.delay_ms }} --log /tmp/fake.log > /tmp/fake.out 2>&1 &
+          sleep 1
+          mkdir -p /tmp/out
+          args=()
+          for mode in ${{ inputs.modes }}; do
+            for s in main head; do
+              [ -d $s ] || continue
+              export FAKE_API_KEY=fake AVANTE_DIR=$PWD/$s DEPS_PATH=/tmp/deps-$s PERF_OUT=/tmp/out/$s-$mode.json PERF_TURNS=${{ inputs.turns }}
+              export XDG_STATE_HOME=/tmp/state-$s-$mode XDG_DATA_HOME=/tmp/data-$s-$mode XDG_CACHE_HOME=/tmp/cache-$s-$mode
+              if [ $mode = tui ]; then
+                timeout 1500 script -qec "stty cols 200 rows 60; nvim -u $PWD/lab/scripts/avante/perf_init.lua" /dev/null > /dev/null 2>/tmp/out/$s-$mode.err || echo "exit $?"
+              else
+                timeout 1500 nvim --headless -u lab/scripts/avante/perf_init.lua 2>/tmp/out/$s-$mode.err || echo "exit $?"
+              fi
+              tail -5 /tmp/out/$s-$mode.err
+              args+=("$s-$mode=/tmp/out/$s-$mode.json")
+            done
+          done
+          echo "## fake reply: ${{ inputs.chunks }} pieces of 'lorem ipsum dolor ', newline every ${{ inputs.newline_every }}, ${{ inputs.delay_ms }} ms apart" >> "$GITHUB_STEP_SUMMARY"
+          python lab/scripts/avante/report.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: avante-perf
+          path: /tmp/out

@@ -1,0 +1,71 @@
+name: rag-ingest scale
+
+# Conversion time vs. document size (HTML / Markdown / DOCX / PPTX / XLSX) for document
+# ingestion libraries, plus cProfile of the largest file. No models, no API keys.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lib:
+        description: docling | unstructured
+        default: docling
+      repo:
+        default: docling-project/docling
+      ref:
+        default: main
+      sizes:
+        default: "250,500,1000,2000,4000"
+      formats:
+        default: "html,md,docx,pptx,xlsx"
+      repeats:
+        default: "3"
+      runner:
+        default: ubuntu-24.04
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  scale:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: lab
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          path: target
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          echo "- ${{ inputs.repo }}: $(git -C target log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          pip install -q torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          case "${{ inputs.lib }}" in
+            docling) pip install -q ./target python-docx python-pptx openpyxl ;;
+            unstructured) pip install -q "./target[docx,pptx,xlsx,md]" python-docx python-pptx openpyxl ;;
+          esac
+          lscpu | grep -E 'Model name|^CPU\(s\)' | tee -a "$GITHUB_STEP_SUMMARY"
+          pip freeze | grep -i -E "^(docling|docling-core|docling-parse|unstructured|lxml|beautifulsoup4|python-docx|python-pptx|openpyxl|pydantic)=" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Corpus
+        run: python -I lab/scripts/rag-ingest/gen_corpus.py /tmp/corpus "${{ inputs.sizes }}"
+      - name: Scale
+        run: |
+          python -I lab/scripts/rag-ingest/scale.py "${{ inputs.lib }}" /tmp/corpus /tmp/out "${{ inputs.formats }}" "${{ inputs.repeats }}" | tee /tmp/out.log
+          sed -n '/^setup/,$p' /tmp/out.log >> "$GITHUB_STEP_SUMMARY"
+          for f in /tmp/out/*-profile.txt; do echo "### $(basename $f)"; echo '```'; grep -A 32 'Ordered by: internal time' "$f" | head -34; echo '```'; done >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: rag-ingest-${{ inputs.lib }}
+          path: |
+            /tmp/out
+            /tmp/out.log
