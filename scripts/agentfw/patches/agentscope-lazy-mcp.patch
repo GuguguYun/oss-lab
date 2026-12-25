@@ -1,0 +1,257 @@
+From 7ebc51d887c648662bdde30a721a238cb2ca387d Mon Sep 17 00:00:00 2001
+From: GuguguYun <2221546560@qq.com>
+Date: Fri, 25 Dec 2026 15:19:36 +0800
+Subject: [PATCH] perf(tool): import the MCP SDK only when an MCP tool is used
+
+Every import of agentscope.agent or agentscope.model reaches
+agentscope.tool, which imported the MCP SDK and AgentScope's MCP client at
+module level, about 0.4 s of a 1.5 s 'from agentscope.agent import Agent',
+also for agents that never use MCP. Load them on first use instead.
+
+Signed-off-by: GuguguYun <2221546560@qq.com>
+---
+ src/agentscope/tool/_adapters.py | 60 +++++++++++++++++++++++++-------
+ src/agentscope/tool/_toolkit.py  | 24 ++++++++++---
+ 2 files changed, 67 insertions(+), 17 deletions(-)
+
+diff --git a/src/agentscope/tool/_adapters.py b/src/agentscope/tool/_adapters.py
+index e1a2443..d192286 100644
+--- a/src/agentscope/tool/_adapters.py
++++ b/src/agentscope/tool/_adapters.py
+@@ -10,11 +10,17 @@ from copy import copy, deepcopy
+ from contextlib import AbstractAsyncContextManager, AsyncExitStack
+ from dataclasses import dataclass
+ from functools import partial
+-from typing import Callable, Any, AsyncGenerator, Generator, get_args
++from typing import (
++    TYPE_CHECKING,
++    Any,
++    AsyncGenerator,
++    Callable,
++    Generator,
++    get_args,
++)
+ from weakref import WeakKeyDictionary, ref
+ 
+ import anyio
+-import mcp
+ from pydantic import AnyUrl, BaseModel, ValidationError
+ from pydantic_core import ErrorType
+ 
+@@ -37,10 +43,10 @@ from ._utils import (
+     _get_callable_name,
+     _remove_title_field,
+ )
+-from ..mcp._mcp_client import _StatelessToolConnection
+-from ..mcp._stateful_http import StatefulToolHTTPClient
+ from .._logging import logger
+-from ..mcp._utils import build_mcp_tool_name
++
++if TYPE_CHECKING:
++    from ..mcp._stateful_http import StatefulToolHTTPClient
+ from ..message import (
+     Base64Source,
+     TextBlock,
+@@ -50,6 +56,30 @@ from ..message import (
+ )
+ 
+ 
++class _LazyMCP:
++    """Import the MCP SDK on first use.
++
++    ``import mcp`` costs about 0.4 s, and every ``agentscope.agent`` or
++    ``agentscope.model`` import reaches this module, also when no MCP tool
++    is ever used.
++    """
++
++    def __getattr__(self, name: str) -> Any:
++        import mcp as _mcp
++
++        return getattr(_mcp, name)
++
++
++mcp = _LazyMCP()
++
++
++def _stateless_connection_type() -> type:
++    # pylint: disable-next=import-outside-toplevel
++    from ..mcp._mcp_client import _StatelessToolConnection
++
++    return _StatelessToolConnection
++
++
+ # A wrapper may be rebuilt around the same live closure after a checkpoint.
+ _FUNCTION_BINDINGS: WeakKeyDictionary[Callable, str] = WeakKeyDictionary()
+ _METHOD_RECEIVERS: dict[int, tuple[ref[object], str]] = {}
+@@ -524,7 +554,7 @@ class MCPTool(ToolBase):
+     def __init__(
+         self,
+         mcp_name: str,
+-        tool: mcp.types.Tool,
++        tool: "mcp.types.Tool",
+         client_gen: Callable[..., AbstractAsyncContextManager[Any]]
+         | None = None,
+         session: Any | None = None,
+@@ -533,7 +563,7 @@ class MCPTool(ToolBase):
+         stream_progress: bool = False,
+         trust_annotations: bool = True,
+         service_scope: bytes = b"",
+-        stateful_http: StatefulToolHTTPClient | None = None,
++        stateful_http: "StatefulToolHTTPClient | None" = None,
+         check_enabled: Callable[[], None] | None = None,
+     ) -> None:
+         """Initialize the MCPTool.
+@@ -581,6 +611,9 @@ class MCPTool(ToolBase):
+         # colons, etc. — replace illegal chars with "x" (not "_")
+         # to avoid collisions with the "__" separator.
+         # self._tool.name retains the original for server-side calls.
++        # pylint: disable-next=import-outside-toplevel
++        from ..mcp._utils import build_mcp_tool_name
++
+         self.name = build_mcp_tool_name(mcp_name, tool.name)
+         if not self.name.endswith(f"__{tool.name}"):
+             logger.debug(
+@@ -647,14 +680,14 @@ class MCPTool(ToolBase):
+             )
+ 
+     @staticmethod
+-    def _descriptor_identity(tool: mcp.types.Tool) -> str:
++    def _descriptor_identity(tool: "mcp.types.Tool") -> str:
+         """Compare complete JSON definitions, including typed schema values."""
+         return json.dumps(tool.model_dump(mode="json"), sort_keys=True)
+ 
+     def _definition_identity(self) -> tuple:
+         """Snapshot the configured service, tool definition and policy."""
+         scope = self._approval_scope
+-        if isinstance(self._client_gen, _StatelessToolConnection):
++        if isinstance(self._client_gen, _stateless_connection_type()):
+             scope = (self._client_gen.service_scope(), scope[1])
+         return (
+             type(self),
+@@ -667,7 +700,7 @@ class MCPTool(ToolBase):
+     def approval_identity(self) -> tuple:
+         """Bind in-flight approval to the live client and middleware."""
+         factory = self._client_gen
+-        if isinstance(factory, _StatelessToolConnection):
++        if isinstance(factory, _stateless_connection_type()):
+             factory_id = (id(factory.client), id(type(factory)))
+         else:
+             factory_id = (
+@@ -692,7 +725,7 @@ class MCPTool(ToolBase):
+         bound._tool = self._tool.model_copy(deep=True)
+         bound._approved_definition = self._descriptor_identity(bound._tool)
+         bound._approved_version = self._discovery_version
+-        if isinstance(self._client_gen, _StatelessToolConnection):
++        if isinstance(self._client_gen, _stateless_connection_type()):
+             bound._client_gen = self._client_gen.bind()
+         return bound
+ 
+@@ -766,7 +799,7 @@ class MCPTool(ToolBase):
+             )
+         return final_chunk
+ 
+-    def _retry_client(self, client: mcp.Client) -> mcp.Client:
++    def _retry_client(self, client: "mcp.Client") -> "mcp.Client":
+         """Check the fresh descriptor before the SDK resends a bound call."""
+         approved = self._approved_definition
+         if approved is None:
+@@ -859,6 +892,9 @@ class MCPTool(ToolBase):
+                         await client.initialize()
+                 options = {}
+                 if approved_version is not None:
++                    # pylint: disable-next=import-outside-toplevel
++                    from ..mcp._stateful_http import StatefulToolHTTPClient
++
+                     key = StatefulToolHTTPClient.version_key
+                     options["meta"] = {key: approved_version}
+                 if isinstance(client, mcp.Client):
+diff --git a/src/agentscope/tool/_toolkit.py b/src/agentscope/tool/_toolkit.py
+index 6304d3d..33d9e0d 100644
+--- a/src/agentscope/tool/_toolkit.py
++++ b/src/agentscope/tool/_toolkit.py
+@@ -3,9 +3,11 @@
+ import asyncio
+ import builtins
+ import json
++import sys
+ from collections import OrderedDict
+ from copy import deepcopy
+ from typing import (
++    TYPE_CHECKING,
+     Any,
+     AsyncGenerator,
+     Awaitable,
+@@ -16,7 +18,6 @@ from typing import (
+ )
+ 
+ import anyio
+-import mcp
+ from jinja2 import Template
+ from pydantic import (
+     BaseModel,
+@@ -38,7 +39,6 @@ from ..exception import (
+     ToolNotFoundError,
+     ToolGroupInactiveError,
+ )
+-from ..mcp import MCPClient
+ from ..message import (
+     ToolCallBlock,
+     TextBlock,
+@@ -48,6 +48,9 @@ from ._tool_group import ToolGroup
+ from .._logging import logger
+ from ..state import AgentState
+ 
++if TYPE_CHECKING:
++    from ..mcp import MCPClient
++
+ 
+ def _tool_input(
+     tool: ToolBase,
+@@ -198,6 +201,17 @@ Skills are a collection of instructions, scripts, and resources to extend your c
+ """  # noqa: E501
+ 
+ 
++
++def _mcp_error_types() -> tuple[type[BaseException], ...]:
++    """The MCP SDK's error type, once the SDK is loaded.
++
++    Only an MCP tool raises it, and using one loads the SDK, so the SDK is
++    not imported here just to name the type.
++    """
++    exceptions = sys.modules.get("mcp.shared.exceptions")
++    return (exceptions.MCPError,) if exceptions is not None else ()
++
++
+ class Toolkit:
+     """Toolkit is the core module to register, manage and delete tool
+     functions, MCP clients, Agent skills in AgentScope.
+@@ -225,7 +239,7 @@ class Toolkit:
+         tools: list[ToolBase] | None = None,
+         skills_or_loaders: Sequence[str | Skill | SkillLoaderBase]
+         | None = None,
+-        mcps: list[MCPClient] | None = None,
++        mcps: "list[MCPClient] | None" = None,
+         tool_groups: list[ToolGroup] | None = None,
+         meta_tool_response_template: str = DEFAULT_META_TOOL_RESPONSE_TEMPLATE,
+         skill_instruction_template: str = DEFAULT_SKILL_INSTRUCTION,
+@@ -537,7 +551,7 @@ class Toolkit:
+                     f"but got {type(res)}.",
+                 )
+ 
+-        except mcp.shared.exceptions.MCPError as e:
++        except _mcp_error_types() as e:
+             chunk = ToolChunk(
+                 content=[
+                     TextBlock(
+@@ -716,7 +730,7 @@ class Toolkit:
+ 
+         async def _list_mcp_tools(
+             group_name: str,
+-            client: MCPClient,
++            client: "MCPClient",
+         ) -> tuple[str, list[ToolBase]]:
+             """Isolate discovery failures to the affected client."""
+             try:
+-- 
+2.55.0
+
