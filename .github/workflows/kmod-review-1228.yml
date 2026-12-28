@@ -60,7 +60,7 @@ jobs:
           ls root/lib/modules/$kv
           echo "kernel $kv: $(find root/lib/modules/$kv -name '*.ko*' | wc -l) modules" | tee -a "$GITHUB_STEP_SUMMARY"
           dpkg-deb -f debs/linux-modules-$kv*.deb Package Version | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Build base and head
+      - name: Build base, hash (PR as posted) and head (PR now)
         run: |
           build() {
             git clone -q "https://github.com/$2.git" "$1"
@@ -76,17 +76,16 @@ jobs:
             ldd "$1/versions-bench" | grep kmod
           }
           build base "$BASE_REPO" "$BASE_SHA"
-          build head "$FORK" libkmod-crc-hash
+          build hash "$FORK" 306cbf8
+          build head "$FORK" libkmod-crc-hash-try
           find root -name '*.ko*' | sort > list.txt
           wc -l list.txt
       - name: Instructions per module (callgrind)
         run: |
           mkdir -p w
-          for b in base head; do
+          for b in base hash head; do
             mkdir -p w/cg-$b
             LD_BIND_NOW=1 valgrind --tool=callgrind --collect-atstart=no \
-              --toggle-collect='kmod_module_get_dependency_symbols*' \
-              --dump-after='kmod_module_get_dependency_symbols*' \
               --callgrind-out-file=w/cg-$b/callgrind.out.%p \
               $b/versions-bench list.txt once > w/once-$b.tsv 2> w/cg-$b.log
             echo "$b: $(ls w/cg-$b | wc -l) dumps, $(wc -l < w/once-$b.tsv) modules"
@@ -95,7 +94,7 @@ jobs:
       - name: Time per module (alternating rounds)
         run: |
           for r in $(seq 1 "${{ inputs.time_rounds }}"); do
-            for b in base head; do
+            for b in base hash head; do
               taskset -c 1 $b/versions-bench list.txt time > w/time-$b-$r.tsv 2> w/time-$b-$r.log
               echo "round $r $b: $(wc -l < w/time-$b-$r.tsv) modules, $(head -1 w/time-$b-$r.log)"
             done
@@ -112,7 +111,7 @@ jobs:
             echo "|---|---|---|---|---|---|---|"
           } > w/depmod.md
           for r in $(seq 1 "${{ inputs.depmod_rounds }}"); do
-            for b in base head; do
+            for b in base hash head; do
               rm -f root/lib/modules/$KV/modules.{dep,alias,symbols,softdep,weakdep,devname,builtin.alias}*
               /usr/bin/time -f '%e %U %S %M' -o w/t taskset -c 1 $b/build/depmod -b "$PWD/root" "$KV"
               read -r e u s m < w/t
@@ -123,15 +122,16 @@ jobs:
           import re, statistics as st, sys
           rows = [l.split("|") for l in open(sys.argv[1]) if re.match(r"\| \d+ \|", l)]
           print()
-          for b in ("base", "head"):
+          for b in ("base", "hash", "head"):
               e = sorted(float(r[3]) for r in rows if r[2].strip() == b)
               print(f"- {b}: median {st.median(e):.3f} s, min {e[0]:.3f}, max {e[-1]:.3f} ({len(e)} runs)")
           PY
           cat w/depmod.md >> "$GITHUB_STEP_SUMMARY"
       - name: Report
         run: |
-          python3 scripts/kmod-review-1228/versions-report.py w w/versions.md w/versions-cost.png
-          { echo; echo "### kmod_module_get_dependency_symbols() per module, base vs head"; echo; cat w/versions.md; } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/kmod-review-1228/versions-report.py w w/versions.md w/versions-cost.png \
+            base=master "hash=hash only (as posted)" "head=this PR (scan below 32 entries)"
+          { echo; echo "### kmod_module_get_dependency_symbols() per module"; echo; cat w/versions.md; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

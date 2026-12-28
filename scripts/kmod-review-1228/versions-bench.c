@@ -6,7 +6,7 @@
  *
  * usage: versions-bench <list> time   -> path nver ndeps ns/call ins/call load_ns
  *        versions-bench <list> once   -> path nver ndeps (one call per module,
- *                                        for callgrind --toggle-collect)
+ *                                        one callgrind dump per call)
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include <valgrind/callgrind.h>
 
 static uint64_t now_ns(void)
 {
@@ -91,7 +92,11 @@ int main(int argc, char **argv)
 		kmod_module_versions_free_list(vl);
 
 		if (once) {
+			/* run with callgrind --collect-atstart=no: one dump per module */
+			CALLGRIND_TOGGLE_COLLECT;
 			n = depsyms(mod);
+			CALLGRIND_TOGGLE_COLLECT;
+			CALLGRIND_DUMP_STATS;
 			printf("%s\t%d\t%d\n", path, nver, n);
 			kmod_module_unref(mod);
 			continue;
