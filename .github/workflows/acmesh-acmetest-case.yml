@@ -1,0 +1,128 @@
+name: acme.sh acmetest case
+
+# One acmetest case against an acme.sh ref, the way acmetest runs it:
+# rundocker.sh testplat <plat> with TEST_LOCAL=1 and CASE, plus the same case
+# under bash, dash, mksh and busybox ash on the runner. With full=1 it also
+# runs the whole acmetest against pebble (upstream PebbleStrict.yml) with the
+# given acmetest ref. noguard=1 drops the "Skipped" guard of the case, to see
+# it fail on a branch without the feature.
+
+on:
+  workflow_dispatch:
+    inputs:
+      acme_repo:
+        default: 'GuguguYun/acme.sh'
+      acme_ref:
+        required: true
+      test_repo:
+        default: 'GuguguYun/acmetest'
+      test_ref:
+        required: true
+      case:
+        default: 'le_test_renewall_directory_once'
+      noguard:
+        default: ''
+      full:
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  Docker:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu:latest", "debian:latest", "alpine:latest", "fedora:latest", "opensuse/leap:latest", "archlinux:latest"]
+    runs-on: ubuntu-latest
+    env:
+      DEBUG: 1
+      TEST_LOCAL: 1
+      CASE: ${{ inputs.case }}
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.test_repo }}', ref: '${{ inputs.test_ref }}', path: acmetest }
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.acme_repo }}', ref: '${{ inputs.acme_ref }}', path: acmetest/acme.sh }
+    - name: Commits
+      run: |
+        git -C acmetest log -1 --format='acmetest %H %s'
+        git -C acmetest/acme.sh log -1 --format='acme.sh %H %s'
+    - name: Drop the guard
+      if: ${{ inputs.noguard == '1' }}
+      run: |
+        sed -i "/grep '_ACME_DIRECTORY_CACHE'/,/^  fi$/d" acmetest/letest.sh
+        git -C acmetest diff --stat
+    - name: Run acmetest
+      run: cd acmetest && ./rundocker.sh testplat ${{ matrix.os }}
+
+  Shells:
+    strategy:
+      fail-fast: false
+      matrix:
+        sh: ["bash", "dash", "mksh", "busybox sh"]
+    runs-on: ubuntu-latest
+    env:
+      TEST_LOCAL: 1
+      CI: "true"
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.test_repo }}', ref: '${{ inputs.test_ref }}', path: acmetest }
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.acme_repo }}', ref: '${{ inputs.acme_ref }}', path: acmetest/acme.sh }
+    - name: Commits
+      run: |
+        git -C acmetest log -1 --format='acmetest %H %s'
+        git -C acmetest/acme.sh log -1 --format='acme.sh %H %s'
+    - name: Install shells
+      run: sudo apt-get install -y mksh busybox
+    - name: Drop the guard
+      if: ${{ inputs.noguard == '1' }}
+      run: |
+        sed -i "/grep '_ACME_DIRECTORY_CACHE'/,/^  fi$/d" acmetest/letest.sh
+        git -C acmetest diff --stat
+    - name: Run the case
+      run: |
+        cd acmetest
+        rc=0
+        ${{ matrix.sh }} ./letest.sh "${{ inputs.case }}" || rc=$?
+        echo "--- case log"
+        tail -n 40 "${{ inputs.case }}.log" 2>/dev/null || true
+        echo "exit $rc"
+        exit $rc
+
+  PebbleStrict:
+    if: ${{ inputs.full == '1' }}
+    runs-on: ubuntu-latest
+    env:
+      TestingDomain: example.com
+      TestingAltDomains: www.example.com
+      TEST_ACME_Server: https://localhost:14000/dir
+      HTTPS_INSECURE: 1
+      Le_HTTPPort: 5002
+      TEST_LOCAL: 1
+      TEST_CA: "Pebble Intermediate CA"
+      TEST_DNS_MANUAL: 1
+    steps:
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.test_repo }}', ref: '${{ inputs.test_ref }}', path: acmetest }
+    - uses: actions/checkout@v5
+      with: { repository: '${{ inputs.acme_repo }}', ref: '${{ inputs.acme_ref }}', path: acmetest/acme.sh }
+    - name: Commits
+      run: |
+        git -C acmetest log -1 --format='acmetest %H %s'
+        git -C acmetest/acme.sh log -1 --format='acme.sh %H %s'
+    - name: Install tools
+      run: sudo apt-get install -y socat
+    - name: Run Pebble
+      run: |
+        curl https://raw.githubusercontent.com/letsencrypt/pebble/master/docker-compose.yml >docker-compose.yml
+        printf 'services:\n  pebble:\n    environment:\n      PEBBLE_AUTHZREUSE: "0"\n' >docker-compose.override.yml
+        docker compose up -d
+    - name: Set up Pebble
+      run: curl --request POST --data '{"ip":"10.30.50.1"}' http://localhost:8055/set-default-ipv4
+    - name: Run acmetest
+      run: cd acmetest && ./letest.sh
+    - name: Result of the case
+      if: always()
+      run: grep -h -A3 'Running ${{ inputs.case }}' acmetest/letest.log | head -n 20 || true
