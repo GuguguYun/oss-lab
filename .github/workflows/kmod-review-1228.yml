@@ -1,0 +1,310 @@
+name: kmod review data (12-28)
+
+# Numbers asked for in review of kmod-project/kmod #529, #530, #531, #532,
+# on an ubuntu-26.04 runner with the modules of Ubuntu 26.04's default
+# (linux-image-generic) kernel.
+
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "which jobs: versions calcsize misc"
+        default: "versions calcsize misc"
+      time_rounds:
+        description: rounds of the per-module timing (alternating base/head)
+        default: "5"
+      depmod_rounds:
+        description: rounds of full depmod runs (alternating)
+        default: "11"
+      chain:
+        description: "modules in the malicious chain (index > 256 MiB from ~4600)"
+        default: "5000"
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE_REPO: kmod-project/kmod
+  BASE_SHA: dfdaf66
+  FORK: GuguguYun/kmod
+
+jobs:
+  versions:
+    if: contains(inputs.jobs, 'versions')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
+            zlib1g-dev libssl-dev valgrind zstd python3-matplotlib bc time
+          uname -a; nproc; free -m; lscpu | grep -E 'Model name|MHz' || true
+          cat /proc/sys/kernel/perf_event_paranoid
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+      - name: Ubuntu 26.04 default kernel modules
+        run: |
+          img=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+          kv=${img#linux-image-}
+          echo "KV=$kv" >> "$GITHUB_ENV"
+          mkdir -p debs root
+          (cd debs && for p in "linux-modules-$kv" "linux-modules-extra-$kv"; do
+             apt-get download "$p" || echo "no $p"; done; ls -l)
+          for d in debs/*.deb; do dpkg-deb -x "$d" debs/x; done
+          src=$(find debs/x -maxdepth 4 -type d -path "*/modules/$kv" | head -1)
+          mkdir -p root/lib/modules
+          mv "$src" "root/lib/modules/$kv"
+          rm -f root/lib/modules/$kv/modules.{dep,alias,symbols,softdep,weakdep,devname}*
+          ls root/lib/modules/$kv
+          echo "kernel $kv: $(find root/lib/modules/$kv -name '*.ko*' | wc -l) modules" | tee -a "$GITHUB_STEP_SUMMARY"
+          dpkg-deb -f debs/linux-modules-$kv*.deb Package Version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build base and head
+        run: |
+          build() {
+            git clone -q "https://github.com/$2.git" "$1"
+            git -C "$1" checkout -q "$3"
+            git -C "$1" log -1 --format="$1: %H %s" | tee -a "$GITHUB_STEP_SUMMARY"
+            meson setup "$1/build" "$1" --buildtype=release -Dwerror=false -Dmanpages=false \
+              -Ddocs=false -Dbuild-tests=false -Dmbedtls=disabled -Dopenssl=enabled \
+              -Dzstd=enabled -Dxz=enabled -Dzlib=enabled > "$1-meson.log"
+            ninja -C "$1/build" > "$1-ninja.log"
+            so=$(dirname "$(find "$1/build" -name 'libkmod.so.2' | head -1)")
+            cc -O2 -o "$1/versions-bench" scripts/kmod-review-1228/versions-bench.c \
+              -I"$1/libkmod" -L"$so" -lkmod -Wl,-rpath,"$PWD/$so"
+            ldd "$1/versions-bench" | grep kmod
+          }
+          build base "$BASE_REPO" "$BASE_SHA"
+          build head "$FORK" libkmod-crc-hash
+          find root -name '*.ko*' | sort > list.txt
+          wc -l list.txt
+      - name: Instructions per module (callgrind)
+        run: |
+          mkdir -p w
+          for b in base head; do
+            mkdir -p w/cg-$b
+            LD_BIND_NOW=1 valgrind --tool=callgrind --collect-atstart=no \
+              --toggle-collect='kmod_module_get_dependency_symbols*' \
+              --dump-after='kmod_module_get_dependency_symbols*' \
+              --callgrind-out-file=w/cg-$b/callgrind.out.%p \
+              $b/versions-bench list.txt once > w/once-$b.tsv 2> w/cg-$b.log
+            echo "$b: $(ls w/cg-$b | wc -l) dumps, $(wc -l < w/once-$b.tsv) modules"
+            tail -3 w/cg-$b.log
+          done
+      - name: Time per module (alternating rounds)
+        run: |
+          for r in $(seq 1 "${{ inputs.time_rounds }}"); do
+            for b in base head; do
+              taskset -c 1 $b/versions-bench list.txt time > w/time-$b-$r.tsv 2> w/time-$b-$r.log
+              echo "round $r $b: $(wc -l < w/time-$b-$r.tsv) modules, $(head -1 w/time-$b-$r.log)"
+            done
+          done
+      - name: Full depmod runs (alternating)
+        run: |
+          {
+            echo "### depmod on Ubuntu 26.04 $KV modules"
+            echo
+            echo 'command: `depmod -b "$PWD/root" '"$KV"'` (run from each build dir; config from the'
+            echo 'runner: /etc/depmod.d, /lib/depmod.d)'
+            echo
+            echo "| round | build | seconds (elapsed) | user | sys | max RSS MB | modules.dep md5 |"
+            echo "|---|---|---|---|---|---|---|"
+          } > w/depmod.md
+          for r in $(seq 1 "${{ inputs.depmod_rounds }}"); do
+            for b in base head; do
+              rm -f root/lib/modules/$KV/modules.{dep,alias,symbols,softdep,weakdep,devname,builtin.alias}*
+              /usr/bin/time -f '%e %U %S %M' -o w/t taskset -c 1 $b/build/depmod -b "$PWD/root" "$KV"
+              read -r e u s m < w/t
+              echo "| $r | $b | $e | $u | $s | $((m / 1024)) | $(md5sum < root/lib/modules/$KV/modules.dep | cut -c1-8) |" >> w/depmod.md
+            done
+          done
+          python3 - w/depmod.md <<'PY' >> w/depmod.md
+          import re, statistics as st, sys
+          rows = [l.split("|") for l in open(sys.argv[1]) if re.match(r"\| \d+ \|", l)]
+          print()
+          for b in ("base", "head"):
+              e = sorted(float(r[3]) for r in rows if r[2].strip() == b)
+              print(f"- {b}: median {st.median(e):.3f} s, min {e[0]:.3f}, max {e[-1]:.3f} ({len(e)} runs)")
+          PY
+          cat w/depmod.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Report
+        run: |
+          python3 scripts/kmod-review-1228/versions-report.py w w/versions.md w/versions-cost.png
+          { echo; echo "### kmod_module_get_dependency_symbols() per module, base vs head"; echo; cat w/versions.md; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: versions
+          path: |
+            w/*.md
+            w/*.png
+            w/*.tsv
+            w/*.log
+
+  calcsize:
+    if: contains(inputs.jobs, 'calcsize')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
+            zlib1g-dev libssl-dev valgrind zstd python3-matplotlib bc time
+          uname -a; nproc; free -m; lscpu | grep -E 'Model name|MHz' || true
+          cat /proc/sys/kernel/perf_event_paranoid
+          sudo sysctl -w kernel.perf_event_paranoid=1 || true
+      - name: Ubuntu 26.04 default kernel modules
+        run: |
+          img=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+          kv=${img#linux-image-}
+          echo "KV=$kv" >> "$GITHUB_ENV"
+          mkdir -p debs root
+          (cd debs && for p in "linux-modules-$kv" "linux-modules-extra-$kv"; do
+             apt-get download "$p" || echo "no $p"; done; ls -l)
+          for d in debs/*.deb; do dpkg-deb -x "$d" debs/x; done
+          src=$(find debs/x -maxdepth 4 -type d -path "*/modules/$kv" | head -1)
+          mkdir -p root/lib/modules
+          mv "$src" "root/lib/modules/$kv"
+          rm -f root/lib/modules/$kv/modules.{dep,alias,symbols,softdep,weakdep,devname}*
+          ls root/lib/modules/$kv
+          echo "kernel $kv: $(find root/lib/modules/$kv -name '*.ko*' | wc -l) modules" | tee -a "$GITHUB_STEP_SUMMARY"
+          dpkg-deb -f debs/linux-modules-$kv*.deb Package Version | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build master, A (PR as posted) and B (early return), instrumented
+        run: |
+          build() {
+            git clone -q "https://github.com/$2.git" "$1"
+            git -C "$1" checkout -q "$3"
+            git -C "$1" log -1 --format="$1: %H %s" | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 - "$1/tools/depmod.c" "$PWD/scripts/kmod-review-1228/calc-bench.h" <<'PY'
+          import sys
+          p, h = sys.argv[1:3]
+          s = open(p).read()
+          s = s.replace('#include "kmod.h"\n', '#include "kmod.h"\n#include "%s"\n' % h, 1)
+          i = s.index("index_write(struct index_node *node, FILE *out)")
+          j = s.index("index_calculate_size(node", i)
+          s = s[:j] + "index_calculate_size_bench(node" + s[j + len("index_calculate_size(node"):]
+          open(p, "w").write(s)
+          PY
+            git -C "$1" diff | head -40
+            meson setup "$1/build" "$1" --buildtype=release -Dwerror=false -Dmanpages=false \
+              -Ddocs=false -Dbuild-tests=false -Dmbedtls=disabled -Dopenssl=enabled \
+              -Dzstd=enabled -Dxz=enabled -Dzlib=enabled > "$1-meson.log"
+            ninja -C "$1/build" > "$1-ninja.log"
+          }
+          build master "$BASE_REPO" "$BASE_SHA"
+          build A "$FORK" 3a37c19
+          build B "$FORK" depmod-index-too-large-try
+      - name: Malicious tree (chain)
+        run: |
+          n=${{ inputs.chain }}
+          mkdir -p chain/lib/modules/6.0.0-fake/kernel
+          python3 -I scripts/kmod-fake-modules.py --out chain/lib/modules/6.0.0-fake/kernel/fake \
+            --order chain/lib/modules/6.0.0-fake/modules.order.tmp --count "$n" --shape chain \
+            --aliases 1 --exports 1
+          sed 's|^|kernel/|' chain/lib/modules/6.0.0-fake/modules.order.tmp > chain/lib/modules/6.0.0-fake/modules.order
+          rm chain/lib/modules/6.0.0-fake/modules.order.tmp
+      - name: Native runs
+        run: |
+          mkdir -p w
+          one() { # case root kver variant round
+            rm -f "$2/lib/modules/$3"/modules.{dep,alias,symbols,softdep,weakdep,devname,builtin.alias,builtin.bin}*
+            [ -f "$2/lib/modules/$3/modules.builtin" ] || true
+            taskset -c 1 "$4/build/depmod" -b "$PWD/$2" "$3" > /dev/null 2> "w/native-$1-$4-$5.err"
+            echo $? > "w/native-$1-$4-$5.rc"
+            ls -l "$2/lib/modules/$3/modules.dep.bin" 2>/dev/null | awk '{print $5}' > "w/native-$1-$4-$5.size"
+          }
+          for r in $(seq 1 "${{ inputs.depmod_rounds }}"); do
+            for v in master A B; do one good root "$KV" $v $r; done
+          done
+          for r in 1 2 3; do
+            for v in master A B; do one chain chain 6.0.0-fake $v $r; done
+          done
+          grep -h -v calcbench w/native-chain-*-1.err | sort | uniq -c | head
+          cat w/native-chain-master-1.size
+      - name: Callgrind (only index_calculate_size() instrumented)
+        run: |
+          for c in good chain; do
+            if [ $c = good ]; then r=root k=$KV; else r=chain k=6.0.0-fake; fi
+            for v in master A B; do
+              rm -f "$r/lib/modules/$k"/modules.{dep,alias,symbols,softdep,weakdep,devname,builtin.alias,builtin.bin}*
+              mkdir -p w/cg-$c-$v
+              valgrind --tool=callgrind --instr-atstart=no \
+                --callgrind-out-file=w/cg-$c-$v/callgrind.out.%p \
+                "$v/build/depmod" -b "$PWD/$r" "$k" > /dev/null 2> w/cg-$c-$v.log
+              echo "$c $v: rc $?, $(ls w/cg-$c-$v | wc -l) dump files"
+            done
+          done
+      - name: Report
+        run: |
+          {
+            echo "### index_calculate_size() in index_write()"
+            echo
+            echo "good: Ubuntu 26.04 $KV modules, ${{ inputs.depmod_rounds }} native runs per variant; chain: ${{ inputs.chain }} fake modules, 3 runs"
+            echo 'command: `depmod -b <root> <kver>`, pinned to one CPU'
+            python3 scripts/kmod-review-1228/calc-report.py w good chain
+          } | tee w/calcsize.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: calcsize
+          path: |
+            w/*.md
+            w/*.err
+            w/*.rc
+            w/*.size
+            w/*.log
+            w/cg-*
+
+  misc:
+    if: contains(inputs.jobs, 'misc')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
+            zlib1g-dev libssl-dev bc
+      - name: Build master and the #532 branch
+        run: |
+          build() {
+            git clone -q "https://github.com/$2.git" "$1"
+            git -C "$1" checkout -q "$3"
+            git -C "$1" log -1 --format="$1: %H %s" | tee -a "$GITHUB_STEP_SUMMARY"
+            meson setup "$1/build" "$1" --buildtype=release -Dwerror=false -Dmanpages=false \
+              -Ddocs=false -Dbuild-tests=false -Dmbedtls=disabled > "$1-meson.log"
+            ninja -C "$1/build" > "$1-ninja.log"
+          }
+          build master "$BASE_REPO" "$BASE_SHA"
+          build head "$FORK" modprobe-remove-softdep-loops-try
+      - name: "#532: softdep loops on removal"
+        run: |
+          {
+            echo "### modprobe on softdep loops (two fake modules, not loaded)"
+            echo
+            BUILDS="master=$PWD/master/build head=$PWD/head/build" \
+              bash scripts/kmod-review-1228/softdep-cases.sh "$PWD/scripts/kmod-fake-modules.py" "$PWD/sd"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "#531 aside: kmod_dump_index() on an index whose child points back at the root"
+        run: |
+          kv=6.0.0-fake
+          mkdir -p dl/lib/modules/$kv/kernel
+          python3 -I scripts/kmod-fake-modules.py --out dl/lib/modules/$kv/kernel/fake --count 20 \
+            --shape chain --aliases 2 --exports 1 > /dev/null
+          master/build/depmod -b "$PWD/dl" $kv
+          {
+            echo "### modprobe -c (kmod_dump_index) on a modules.alias.bin with a loop"
+            echo
+            master/build/modprobe -d "$PWD/dl" -S $kv -C /dev/null -c > ok.out 2>&1
+            echo "- intact index: exit $?, $(grep -c '^alias fake' ok.out) alias lines"
+            python3 scripts/kmod-review-1228/index-backref.py dl/lib/modules/$kv/modules.alias.bin bad.bin
+            cp bad.bin dl/lib/modules/$kv/modules.alias.bin
+            start=$(date +%s.%N)
+            timeout 60 master/build/modprobe -d "$PWD/dl" -S $kv -C /dev/null -c > bad.out 2> bad.err
+            rc=$?
+            echo "- patched index: exit $rc after $(echo "$(date +%s.%N) - $start" | bc) s, $(wc -l < bad.out) lines of output, stderr: $(head -c 200 bad.err)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
