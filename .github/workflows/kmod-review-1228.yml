@@ -142,6 +142,52 @@ jobs:
             w/*.tsv
             w/*.log
 
+  diag:
+    if: contains(inputs.jobs, 'diag')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q meson ninja-build pkg-config libzstd-dev liblzma-dev \
+            zlib1g-dev libssl-dev valgrind zstd
+      - name: Ubuntu 26.04 default kernel modules
+        run: |
+          img=$(apt-cache depends linux-image-generic | grep -o 'linux-image-[0-9][^ ]*-generic' | head -1)
+          kv=${img#linux-image-}
+          mkdir -p debs && (cd debs && apt-get download "linux-modules-$kv")
+          dpkg-deb -x debs/*.deb x
+          find x -name '*.ko*' > all.txt
+          for m in rc-dm1105-nec tuner-types rc-behold snd-hda-codec-hdmi; do grep "/$m.ko" all.txt; done > list.txt
+          cat list.txt
+      - name: Build
+        run: |
+          build() {
+            git clone -q "https://github.com/$2.git" "$1"
+            git -C "$1" checkout -q "$3"
+            meson setup "$1/build" "$1" --buildtype=release -Dwerror=false -Dmanpages=false \
+              -Ddocs=false -Dbuild-tests=false -Dmbedtls=disabled -Dzstd=enabled > /dev/null
+            ninja -C "$1/build" > /dev/null
+            so=$(dirname "$(find "$1/build" -name 'libkmod.so.2' | head -1)")
+            cc -O2 -g -o "$1/versions-bench" scripts/kmod-review-1228/versions-bench.c \
+              -I"$1/libkmod" -L"$so" -lkmod -Wl,-rpath,"$PWD/$so"
+          }
+          build base "$BASE_REPO" "$BASE_SHA"
+          build head "$FORK" libkmod-crc-hash-try
+      - name: Callgrind per function
+        run: |
+          for b in base head; do
+            mkdir -p cg-$b
+            LD_BIND_NOW=1 valgrind --tool=callgrind --collect-atstart=no \
+              --callgrind-out-file=cg-$b/callgrind.out.%p $b/versions-bench list.txt once
+            for f in cg-$b/callgrind.out.*.*; do
+              echo "== $b $f"
+              callgrind_annotate --inclusive=yes "$f" 2> /dev/null | sed -n '1,40p' | grep -v '^--\|^$'
+            done
+          done 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
   calcsize:
     if: contains(inputs.jobs, 'calcsize')
     runs-on: ubuntu-26.04
