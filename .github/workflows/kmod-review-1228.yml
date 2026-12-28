@@ -208,6 +208,7 @@ jobs:
           rm chain/lib/modules/6.0.0-fake/modules.order.tmp
       - name: Native runs
         run: |
+          set +e
           mkdir -p w
           one() { # case root kver variant round
             rm -f "$2/lib/modules/$3"/modules.{dep,alias,symbols,softdep,weakdep,devname,builtin.alias,builtin.bin}*
@@ -226,6 +227,7 @@ jobs:
           cat w/native-chain-master-1.size
       - name: Callgrind (only index_calculate_size() instrumented)
         run: |
+          set +e
           for c in good chain; do
             if [ $c = good ]; then r=root k=$KV; else r=chain k=6.0.0-fake; fi
             for v in master A B; do
@@ -291,6 +293,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: "#531 aside: kmod_dump_index() on an index whose child points back at the root"
         run: |
+          set +e
           kv=6.0.0-fake
           mkdir -p dl/lib/modules/$kv/kernel
           python3 -I scripts/kmod-fake-modules.py --out dl/lib/modules/$kv/kernel/fake --count 20 \
