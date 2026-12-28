@@ -4,6 +4,9 @@
 
 . "$TEST_LIB/common.sh"
 
+# FreeBSD fails the rename with ENOENT, as the file is gone.
+_require_linux "a rename source from the dentry cache"
+
 # passthrough requires auto_cache to retain the entry timeout.
 fuse_mount passthrough -o auto_cache,entry_timeout=30 >/dev/null
 
