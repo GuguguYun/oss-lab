@@ -11,11 +11,17 @@ set -u
 label=$1; out=$2; fake=$3
 row() { printf '%s\t%s\t%s\n' "$label" "$1" "$2" | tee -a "$out"; }
 
-W=$HOME/lt          # under --landlock.fs.write=$HOME
-RO=/var/tmp/lt-ro   # only under --landlock.fs.read=/ (writable by DAC)
+# firejail mounts a private tmpfs on /var/tmp, so the read-only files live in
+# $HOME (outside the write rule) and, for the default profile, whose
+# landlock-common.inc allows writing all of $HOME, in /opt.
+W=$HOME/project     # under --landlock.fs.write=$HOME/project
+RO=$HOME/ro         # only under --landlock.fs.read=/ (writable by DAC)
+RO2=/opt/lt-ro      # not under any write rule of landlock-common.inc
 reset() {
   rm -rf "$W" "$RO"; mkdir -p "$W/a" "$W/b" "$RO"
-  for f in f1 f2 f3 f4 f5 f6 f7 f8 src; do printf 'hello\n' > "$W/$f"; printf 'hello\n' > "$RO/$f"; done
+  sudo rm -rf "$RO2"; sudo install -d -o "$(id -u)" -g "$(id -g)" "$RO2"
+  for f in f1 f2 f3 f4 f5 f6 f7 f8 src; do printf 'hello\n' > "$W/$f"; printf 'hello\n' > "$RO/$f"; printf 'hello\n' > "$RO2/$f"; done
+  printf 'hello\n' > "$HOME/notes.txt"
   echo x > "$W/a/r"
 }
 cat > "$HOME/lt-ops.py" <<'PY'
@@ -50,26 +56,28 @@ t("read-only: open(O_WRONLY|O_TRUNC)", lambda: otrunc(RO + "/f2"), RO + "/f2")
 t("read-only: open(O_RDWR)", lambda: os.close(os.open(RO + "/f3", os.O_RDWR)), RO + "/f3")
 t("rename(a/r, b/r) between directories", lambda: os.rename(W + "/a/r", W + "/b/r"), W + "/b/r")
 PY
-RULES=(--landlock.fs.read=/ --landlock.fs.write="$HOME" --landlock.fs.write=/dev --landlock.fs.execute=/usr --landlock.enforce)
+RULES=(--landlock.fs.read=/ --landlock.fs.write="$W" --landlock.fs.write=/dev --landlock.fs.execute=/usr --landlock.enforce)
 
 # 1. running kernel, runner user
 reset
+row "commit message example: truncate ~/notes.txt (write rule only for ~/project)" "$(firejail --noprofile --quiet --landlock.fs.read=/ --landlock.fs.write="$HOME/project" --landlock.fs.execute=/usr --landlock.enforce python3 -c 'import os; os.truncate(os.path.expanduser("~/notes.txt"), 0)' 2>&1 | tail -1 | cut -c1-120; echo "rc=${PIPESTATUS[0]} size=$(stat -c %s "$HOME/notes.txt")")"
+reset
 while IFS=$'\t' read -r name res; do row "python: $name" "$res"; done < <(firejail --noprofile --quiet "${RULES[@]}" python3 "$HOME/lt-ops.py" "$W" "$RO" 2>&1 | grep -P '\t')
 reset
-row "sh: echo new > \$HOME/lt/f5 (O_TRUNC)" "$(firejail --noprofile --quiet "${RULES[@]}" sh -c "echo new > $W/f5" 2>&1 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]} content=$(cat "$W/f5")")"
+row "sh: echo new > ~/project/f5 (O_TRUNC)" "$(firejail --noprofile --quiet "${RULES[@]}" sh -c "echo new > $W/f5" 2>&1 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]} content=$(cat "$W/f5")")"
 row "cp over an existing file under the write rule" "$(firejail --noprofile --quiet "${RULES[@]}" cp "$W/src" "$W/f6" 2>&1 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]}")"
 row "sh: echo x > /dev/null" "$(firejail --noprofile --quiet "${RULES[@]}" sh -c 'echo x > /dev/null' 2>&1 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]}")"
 row "coreutils truncate -s 0 (read-only path)" "$(firejail --noprofile --quiet "${RULES[@]}" truncate -s 0 "$RO/f4" 2>&1 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]} size=$(stat -c %s "$RO/f4")")"
 reset
-row "default profile + --landlock.enforce: echo hi > ~/lt/f7" "$(firejail --quiet --landlock.enforce sh -c "echo hi > $W/f7 && cat $W/f7" 2>&1 | tail -1)"
-row "default profile + --landlock.enforce: python truncate(2) ~/lt/f8" "$(firejail --quiet --landlock.enforce python3 -c "import os; os.truncate('$W/f8', 0); print('ok, size', os.stat('$W/f8').st_size)" 2>&1 | tail -1)"
-row "default profile + --landlock.enforce: python truncate(2) /var/tmp/lt-ro/f5" "$(firejail --quiet --landlock.enforce python3 -c "
+row "default profile + --landlock.enforce: echo hi > ~/project/f7" "$(firejail --quiet --landlock.enforce sh -c "echo hi > $W/f7 && cat $W/f7" 2>&1 | tail -1)"
+row "default profile + --landlock.enforce: python truncate(2) ~/project/f8" "$(firejail --quiet --landlock.enforce python3 -c "import os; os.truncate('$W/f8', 0); print('ok, size', os.stat('$W/f8').st_size)" 2>&1 | tail -1)"
+row "default profile + --landlock.enforce: python truncate(2) /opt/lt-ro/f5" "$(firejail --quiet --landlock.enforce python3 -c "
 import os, errno
 try:
-    os.truncate('$RO/f5', 0); r = 'ok'
+    os.truncate('$RO2/f5', 0); r = 'ok'
 except OSError as e:
     r = errno.errorcode[e.errno]
-print(r + ', size', os.stat('$RO/f5').st_size)" 2>&1 | tail -1)"
+print(r + ', size', os.stat('$RO2/f5').st_size)" 2>&1 | tail -1)"
 
 # 2. ABI version as seen by firejail forced with LD_PRELOAD (as root, so that
 #    the preload applies to the setuid binary)
