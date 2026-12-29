@@ -60,7 +60,7 @@ RULES=(--landlock.fs.read=/ --landlock.fs.write="$W" --landlock.fs.write=/dev --
 
 # 1. running kernel, runner user
 reset
-row "commit message example: truncate ~/notes.txt (write rule only for ~/project)" "$(firejail --noprofile --quiet --landlock.fs.read=/ --landlock.fs.write="$HOME/project" --landlock.fs.execute=/usr --landlock.enforce python3 -c 'import os; os.truncate(os.path.expanduser("~/notes.txt"), 0)' 2>&1 | tail -1 | cut -c1-120; echo "rc=${PIPESTATUS[0]} size=$(stat -c %s "$HOME/notes.txt")")"
+row "commit message example: truncate ~/notes.txt (write rule only for ~/project)" "$(firejail --noprofile --quiet --landlock.fs.read=/ --landlock.fs.write="$HOME/project" --landlock.fs.execute=/usr --landlock.enforce python3 -c 'import os; os.truncate(os.path.expanduser("~/notes.txt"), 0)' 2>&1 | tail -1 | cut -c1-120 | tr '\n' ' '; echo "rc=${PIPESTATUS[0]} size=$(stat -c %s "$HOME/notes.txt")")"
 reset
 while IFS=$'\t' read -r name res; do row "python: $name" "$res"; done < <(firejail --noprofile --quiet "${RULES[@]}" python3 "$HOME/lt-ops.py" "$W" "$RO" 2>&1 | grep -P '\t')
 reset
