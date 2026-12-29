@@ -5,7 +5,8 @@ name: acme.sh acmetest case
 # under bash, dash, mksh and busybox ash on the runner. With full=1 it also
 # runs the whole acmetest against pebble (upstream PebbleStrict.yml) with the
 # given acmetest ref. noguard=1 drops the "Skipped" guard of the case, to see
-# it fail on a branch without the feature.
+# it fail on a branch without the feature. acme_sed is a sed script applied to
+# acme.sh before the run, to see the case fail on a broken acme.sh.
 
 on:
   workflow_dispatch:
@@ -21,6 +22,8 @@ on:
       case:
         default: 'le_test_renewall_directory_once'
       noguard:
+        default: ''
+      acme_sed:
         default: ''
       full:
         default: ''
@@ -53,6 +56,14 @@ jobs:
       run: |
         sed -i "/grep '_ACME_DIRECTORY_CACHE'/,/^  fi$/d" acmetest/letest.sh
         git -C acmetest diff --stat
+    - name: Edit acme.sh
+      if: ${{ inputs.acme_sed != '' }}
+      env:
+        ACME_SED: ${{ inputs.acme_sed }}
+      run: |
+        sed -i "$ACME_SED" acmetest/acme.sh/acme.sh
+        git -C acmetest/acme.sh diff
+        git -C acmetest/acme.sh diff --quiet && { echo "acme_sed changed nothing"; exit 1; } || true
     - name: Run acmetest
       run: cd acmetest && ./rundocker.sh testplat ${{ matrix.os }}
 
@@ -60,7 +71,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sh: ["bash", "dash", "mksh", "busybox sh"]
+        sh: ["bash", "dash", "mksh", "busybox sh", "ksh"]
     runs-on: ubuntu-latest
     env:
       TEST_LOCAL: 1
@@ -75,12 +86,20 @@ jobs:
         git -C acmetest log -1 --format='acmetest %H %s'
         git -C acmetest/acme.sh log -1 --format='acme.sh %H %s'
     - name: Install shells
-      run: sudo apt-get install -y mksh busybox
+      run: sudo apt-get install -y mksh busybox ksh
     - name: Drop the guard
       if: ${{ inputs.noguard == '1' }}
       run: |
         sed -i "/grep '_ACME_DIRECTORY_CACHE'/,/^  fi$/d" acmetest/letest.sh
         git -C acmetest diff --stat
+    - name: Edit acme.sh
+      if: ${{ inputs.acme_sed != '' }}
+      env:
+        ACME_SED: ${{ inputs.acme_sed }}
+      run: |
+        sed -i "$ACME_SED" acmetest/acme.sh/acme.sh
+        git -C acmetest/acme.sh diff
+        git -C acmetest/acme.sh diff --quiet && { echo "acme_sed changed nothing"; exit 1; } || true
     - name: Run the case
       run: |
         cd acmetest
