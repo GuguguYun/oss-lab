@@ -66,6 +66,11 @@ if dmsetup targets | grep -q '^zero'; then
 fi
 udevadm settle
 
+# fork() that always fails, for the --write-zeroes case
+printf '#include <errno.h>\n#include <unistd.h>\npid_t fork(void) { errno = EAGAIN; return -1; }\n' > "$IMG/nofork.c"
+gcc -shared -fPIC -o "$IMG/nofork.so" "$IMG/nofork.c"
+PRE=()
+
 [ "$SIDE" = base ] && {
 	echo "| side | mode | case | create rc | expected error | md devices left | array_state | member devices still held |"
 	echo "|---|---|---|---|---|---|---|---|"
@@ -77,7 +82,7 @@ run_case() {
 	shift 2
 	udevadm settle
 	before=$(mds)
-	"$MD" --create "${CONFARG[@]}" "$@" > /dev/null 2> "$OUT/err.txt"
+	"${PRE[@]}" "$MD" --create "${CONFARG[@]}" "$@" > /dev/null 2> "$OUT/err.txt"
 	rc=$?
 	udevadm settle
 	sleep 1
@@ -141,6 +146,12 @@ for MODE in $MODES; do
 		echo "| $SIDE | $MODE | add_new_disk | skipped (no dm zero target) | | | | |"
 	fi
 
+	# rc 124: mdadm still waits for the zeroing process after 30 s
+	PRE=(env LD_PRELOAD="$IMG/nofork.so" ASAN_OPTIONS=verify_asan_link_order=0 timeout 30)
+	run_case write-zeroes-fork "Could not fork to zero disks" \
+		/dev/md/e8 --run -e1.2 --write-zeroes --assume-clean -l1 -n2 "$L2" "$L5"
+	PRE=()
+
 	run_case logical-block-size "Failed to set logical_block_size" \
 		/dev/md/e6 --run -e1.2 --logical-block-size=512 -l1 -n2 "$L2" "$L5"
 
@@ -169,4 +180,4 @@ zero_all "$L0" "$L1" "$L2" "$L5" "$B0" "$B1"
 for d in "$L0" "$L1" "$L2" "$L3" "$L4" "$L5" "$B0" "$B1"; do
 	losetup -d "$d"
 done
-rm -f "$IMG"/*.img "$IMG/names.conf" "$OUT/err.txt"
+rm -f "$IMG"/*.img "$IMG/names.conf" "$IMG"/nofork.* "$OUT/err.txt"
