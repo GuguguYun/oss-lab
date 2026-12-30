@@ -147,7 +147,7 @@ for MODE in $MODES; do
 	fi
 
 	# rc 124: mdadm still waits for the zeroing process after 30 s
-	PRE=(env LD_PRELOAD="$IMG/nofork.so" ASAN_OPTIONS=verify_asan_link_order=0 timeout 30)
+	PRE=(timeout 30 env LD_PRELOAD="$IMG/nofork.so" ASAN_OPTIONS=verify_asan_link_order=0)
 	run_case write-zeroes-fork "Could not fork to zero disks" \
 		/dev/md/e8 --run -e1.2 --write-zeroes --assume-clean -l1 -n2 "$L2" "$L5"
 	PRE=()
